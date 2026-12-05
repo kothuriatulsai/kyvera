@@ -4,6 +4,7 @@ import * as protoWorkRepository from "../repositories/protoWorkRepository";
 import * as protoWorkUpdateRepository from "../repositories/protoWorkUpdateRepository";
 import * as userRepository from "../repositories/userRepository";
 import { prisma } from "../repositories/prismaClient";
+import { isPastOrPresentBusinessDate } from "./businessClock";
 import * as notificationService from "./notificationService";
 import type { Actor } from "./tokenService";
 import * as visibility from "./visibility";
@@ -12,17 +13,23 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from ".
 const MAX_UPDATE_BODY_LENGTH = 5000;
 
 /**
- * ADR 0015, revised: once a Proto Work has an assigned Merchandiser, only
- * that person (not just any MERCHANDISER member of the Project) may
- * reconfirm the delivery date, post an update, or complete it. The
- * original decision ("workload-tracking metadata, not an access-control
- * boundary") was wrong in practice - a second Merchandiser on the same
- * Project could otherwise act on work that isn't theirs. ADMIN is still a
- * carve-in (it was never "assigned" in the first place, so it never
- * matches this check at all). Still `QUEUED` (nobody assigned yet) skips
- * this check entirely - "not yet assignable" is a 409 from the caller's own
- * business-rule check, not a 403, since no Merchandiser is the wrong one to
- * blame when nobody has been assigned.
+ * ADR 0015, revised 2026-11-08 then 2026-11-10: once a Proto Work has an
+ * assigned Merchandiser, only that person (not just any MERCHANDISER member
+ * of the Project) may reconfirm the delivery date, post an update, or
+ * complete it. The original decision ("workload-tracking metadata, not an
+ * access-control boundary") was wrong in practice - a second Merchandiser
+ * on the same Project could otherwise act on work that isn't theirs.
+ *
+ * ADMIN is no longer a carve-in on any of the three routes that call this
+ * (2026-11-10) - `protoWorkRoutes` blocks it before this function is ever
+ * reached, so the `actor.role === "MERCHANDISER"` guard below is really just
+ * "is this the right Merchandiser", not "...unless it's an admin". Following
+ * ADR 0009's reasoning more literally than the original carve-in did: this
+ * is a specific person's job, and standing in for them is PMO's call
+ * (reassign), not an administrative bypass. Still `QUEUED` (nobody assigned
+ * yet) skips this check entirely - "not yet assignable" is a 409 from the
+ * caller's own business-rule check, not a 403, since no Merchandiser is the
+ * wrong one to blame when nobody has been assigned.
  */
 function assertIsAssignedMerchandiser(
   actor: Actor,
@@ -127,6 +134,12 @@ export async function addDeliveryConfirmation(
     throw new NotFoundError(`Proto Work ${protoWorkId} not found`);
   }
   await visibility.assertProjectVisible(actor, scope.projectId);
+
+  // U4: the client-side picker/typing checks are just UX - this is the one
+  // that actually matters, since a direct API call bypasses those entirely.
+  if (isPastOrPresentBusinessDate(input.deliveryDate)) {
+    throw new ValidationError("deliveryDate must be a future date");
+  }
 
   return prisma.$transaction(async (tx) => {
     const protoWork = await protoWorkRepository.lockById(protoWorkId, tx);

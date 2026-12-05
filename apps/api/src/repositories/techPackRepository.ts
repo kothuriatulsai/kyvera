@@ -92,9 +92,11 @@ export async function lockById(id: string, tx: Prisma.TransactionClient) {
 const latestVersionForTaskSelect = {
   id: true,
   versionNumber: true,
+  // U3: when this version was uploaded - REVIEW_VERSION's own timestamp.
+  uploadedAt: true,
   confirmation: { select: { id: true } },
   remarks: {
-    select: { author: { select: { role: true } } },
+    select: { createdAt: true, author: { select: { role: true } } },
     orderBy: { createdAt: "desc" },
     take: 1,
   },
@@ -107,6 +109,9 @@ export function findManyWithLatestVersion(where: Prisma.TechPackWhereInput, db: 
       id: true,
       code: true,
       projectId: true,
+      // U3: UPLOAD_FIRST_VERSION's own timestamp, for a TechPack with no
+      // version yet.
+      createdAt: true,
       project: { select: { code: true } },
       versions: { orderBy: { versionNumber: "desc" }, take: 1, select: latestVersionForTaskSelect },
     },
@@ -120,7 +125,9 @@ export function findManyWithLatestVersion(where: Prisma.TechPackWhereInput, db: 
 const versionForDecisionTaskSelect = {
   id: true,
   versionNumber: true,
-  confirmation: { select: { id: true } },
+  // U3: DECIDE_VERSION's own timestamp - when Engineering confirmed this
+  // version, which is what actually put it in front of Management.
+  confirmation: { select: { id: true, confirmedAt: true } },
   approval: { select: { id: true } },
 } satisfies Prisma.TechPackVersionSelect;
 

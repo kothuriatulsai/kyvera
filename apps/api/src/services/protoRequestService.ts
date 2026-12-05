@@ -3,6 +3,7 @@ import * as attachmentRepository from "../repositories/attachmentRepository";
 import * as protoRequestRepository from "../repositories/protoRequestRepository";
 import * as protoWorkRepository from "../repositories/protoWorkRepository";
 import { prisma } from "../repositories/prismaClient";
+import { isPastOrPresentBusinessDate } from "./businessClock";
 import * as manufacturerService from "./manufacturerService";
 import * as notificationService from "./notificationService";
 import { attachmentStorage, isAllowedAttachmentExtension, MAX_ATTACHMENT_SIZE_BYTES } from "./storage";
@@ -182,6 +183,12 @@ export async function confirmProtoRequest(
     throw new NotFoundError(`Proto Request ${protoRequestId} not found`);
   }
   await visibility.assertProjectVisible(actor, scope.projectId);
+
+  // U4: the client-side picker/typing checks are just UX - this is the one
+  // that actually matters, since a direct API call bypasses those entirely.
+  if (isPastOrPresentBusinessDate(input.agreedDeliveryDate)) {
+    throw new ValidationError("agreedDeliveryDate must be a future date");
+  }
 
   return prisma.$transaction(async (tx) => {
     const protoRequest = await lockProtoRequestOrThrow(protoRequestId, tx);

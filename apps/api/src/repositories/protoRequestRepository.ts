@@ -117,9 +117,16 @@ const pmoTaskSelect = {
   id: true,
   code: true,
   projectId: true,
+  // U3: ASSIGN_MANUFACTURER's own timestamp, for a Proto Request with no
+  // manufacturer yet.
+  createdAt: true,
   project: { select: { code: true } },
   manufacturerId: true,
-  poAttachment: { select: { id: true } },
+  // U3: UPLOAD_PO's own timestamp (Finance's task) - becomes due the
+  // moment a manufacturer is assigned.
+  manufacturerAssignedAt: true,
+  // U3: CONFIRM_PROTO_REQUEST's own timestamp, once both are set.
+  poAttachment: { select: { id: true, uploadedAt: true } },
   confirmedAt: true,
 } satisfies Prisma.ProtoRequestSelect;
 
