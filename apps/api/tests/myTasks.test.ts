@@ -61,6 +61,8 @@ interface Task {
   projectId: string;
   protoRequestId?: string;
   protoWorkId?: string;
+  occurredAt: string;
+  overdue: boolean;
 }
 
 async function tasksFor(agent: Agent): Promise<Task[]> {
@@ -93,6 +95,78 @@ describe("GET /me/tasks (ADR 0014)", () => {
     await createTechPack(designer, project.id);
 
     expect(await tasksFor(outsider)).toEqual([]);
+  });
+
+  // B1 (bug): a Project with no active Tech Pack at all previously produced
+  // no task for its PRODUCT_DESIGNER members - only a rejection's successor
+  // (already a TechPack row, just a zero-version one) ever got one.
+  it("PRODUCT_DESIGNER sees 'Create Tech Pack' for a member Project with no active Tech Pack", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+
+    const tasks = await tasksFor(designer);
+    const createTasks = tasks.filter((t) => t.type === "CREATE_TECH_PACK" && t.projectId === project.id);
+    expect(createTasks).toHaveLength(1);
+  });
+
+  it("is not shown to a non-member, even for a Project with no Tech Pack (ADR 0013)", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: outsider } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const project = await createProject(pmo);
+
+    const tasks = await tasksFor(outsider);
+    expect(tasks.some((t) => t.type === "CREATE_TECH_PACK" && t.projectId === project.id)).toBe(false);
+  });
+
+  it("appears as soon as a designer is added to an existing Project with no Tech Pack yet", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const project = await createProject(pmo);
+
+    // Not a member yet - no task, same as the dedicated non-member test above.
+    expect((await tasksFor(designer)).some((t) => t.type === "CREATE_TECH_PACK")).toBe(false);
+
+    await addMember(project.id, designerId);
+
+    const tasks = await tasksFor(designer);
+    expect(tasks.some((t) => t.type === "CREATE_TECH_PACK" && t.projectId === project.id)).toBe(true);
+  });
+
+  it("clears once a Tech Pack is created, and doesn't double up with UPLOAD_FIRST_VERSION", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    expect((await tasksFor(designer)).some((t) => t.type === "CREATE_TECH_PACK")).toBe(true);
+
+    await createTechPack(designer, project.id);
+
+    const tasks = await tasksFor(designer);
+    expect(tasks.some((t) => t.type === "CREATE_TECH_PACK" && t.projectId === project.id)).toBe(false);
+  });
+
+  it("does not reappear for the Project once a rejection's successor exists (that gets UPLOAD_FIRST_VERSION instead)", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
+    const { agent: management } = await createTestUser(app, "MANAGEMENT");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, engineeringId);
+    const created = await createTechPack(designer, project.id);
+    const techPackId = created.body.id as string;
+    expect((await confirmVersion(engineering, techPackId, 1)).status).toBe(201);
+
+    const rejected = await decide(management, techPackId, 1, { decision: "REJECTED", notes: "redo the BOM" });
+    expect(rejected.status).toBe(201);
+    const successorId = rejected.body.techPack.id as string;
+    createdTechPackIds.push(successorId);
+
+    const tasks = await tasksFor(designer);
+    expect(tasks.some((t) => t.type === "CREATE_TECH_PACK" && t.projectId === project.id)).toBe(false);
+    expect(taskTypesFor(tasks, successorId)).toEqual(["UPLOAD_FIRST_VERSION"]);
   });
 
   it("PRODUCT_DESIGNER sees 'Upload v1' for a successor created after a rejection", async () => {
@@ -190,14 +264,111 @@ describe("GET /me/tasks (ADR 0014)", () => {
     const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
     const project = await createProject(pmo);
 
+    // Filtered by type, not an exact-equality snapshot: a Project with
+    // neither a TechPack nor an active designer member also gets
+    // ADD_PRODUCT_DESIGNER at this point (see the dedicated tests below) -
+    // this test only cares about WAITING_FOR_DESIGN specifically.
     const beforeTypes = (await tasksFor(pmo)).filter((t) => t.projectId === project.id).map((t) => t.type);
-    expect(beforeTypes).toEqual(["WAITING_FOR_DESIGN"]);
+    expect(beforeTypes).toContain("WAITING_FOR_DESIGN");
 
     await addMember(project.id, designerId);
     await createTechPack(designer, project.id);
 
     const afterTypes = (await tasksFor(pmo)).filter((t) => t.projectId === project.id).map((t) => t.type);
-    expect(afterTypes).toEqual([]);
+    expect(afterTypes).not.toContain("WAITING_FOR_DESIGN");
+  });
+
+  // PMO's "Add a Product Designer" task - same computed-task pattern as B1,
+  // but keyed on membership, not Tech Pack state (see #18).
+  it("PMO sees 'Add a Product Designer' for a Project with no active designer member", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const project = await createProject(pmo);
+
+    const types = (await tasksFor(pmo)).filter((t) => t.projectId === project.id).map((t) => t.type);
+    expect(types).toContain("ADD_PRODUCT_DESIGNER");
+  });
+
+  it("clears as soon as a PRODUCT_DESIGNER is added as a member", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const project = await createProject(pmo);
+    expect((await tasksFor(pmo)).some((t) => t.type === "ADD_PRODUCT_DESIGNER" && t.projectId === project.id)).toBe(
+      true,
+    );
+
+    await addMember(project.id, designerId);
+
+    expect((await tasksFor(pmo)).some((t) => t.type === "ADD_PRODUCT_DESIGNER" && t.projectId === project.id)).toBe(
+      false,
+    );
+  });
+
+  it("still fires even once a Tech Pack already exists, as long as there's no active designer member", async () => {
+    // Independent of CREATE_TECH_PACK/WAITING_FOR_DESIGN on purpose: a
+    // Project can have design work already underway and still need a
+    // designer added back, if the one who did it is gone.
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await createTechPack(designer, project.id);
+    expect((await tasksFor(pmo)).some((t) => t.type === "ADD_PRODUCT_DESIGNER" && t.projectId === project.id)).toBe(
+      false,
+    );
+
+    expect((await admin.post(`/users/${designerId}/deactivate`)).status).toBe(200);
+
+    expect((await tasksFor(pmo)).some((t) => t.type === "ADD_PRODUCT_DESIGNER" && t.projectId === project.id)).toBe(
+      true,
+    );
+
+    await admin.post(`/users/${designerId}/reactivate`);
+  });
+
+  // U3: every task carries the timestamp of whichever event actually
+  // created it, so MyTasksPage can sort "newest first" - and is never
+  // flagged overdue, since the SOP only describes a deadline for Stage 5's
+  // delivery-date reconfirmation (see the dedicated Slice B test below).
+  it("carries a parseable occurredAt and overdue: false (U3)", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+
+    const task = (await tasksFor(designer)).find(
+      (t) => t.type === "CREATE_TECH_PACK" && t.projectId === project.id,
+    );
+
+    expect(task).toBeDefined();
+    expect(task?.overdue).toBe(false);
+    expect(Number.isNaN(new Date(task!.occurredAt).getTime())).toBe(false);
+  });
+
+  // U3: the timestamp must track whoever spoke *last*, same as whose turn
+  // it is (tested above) - a stale "first remark" timestamp would sort
+  // this task as older than it actually is.
+  it("ADDRESS_REMARKS' occurredAt tracks the latest remark, not an earlier one (U3)", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, engineeringId);
+    const created = await createTechPack(designer, project.id);
+    const techPackId = created.body.id as string;
+
+    expect((await remark(engineering, techPackId, 1, "first remark")).status).toBe(201);
+    const afterFirst = (await tasksFor(designer)).find((t) => t.techPackId === techPackId);
+    expect(afterFirst?.type).toBe("ADDRESS_REMARKS");
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((await remark(engineering, techPackId, 1, "actually, also check the tolerance")).status).toBe(201);
+    const afterSecond = (await tasksFor(designer)).find((t) => t.techPackId === techPackId);
+
+    expect(new Date(afterSecond!.occurredAt).getTime()).toBeGreaterThan(
+      new Date(afterFirst!.occurredAt).getTime(),
+    );
   });
 });
 
@@ -303,9 +474,12 @@ describe("GET /me/tasks - Slice B (ADR 0015)", () => {
     staleAssignedAt.setDate(staleAssignedAt.getDate() - 8);
     await prisma.protoWork.update({ where: { id: protoWorkId }, data: { assignedAt: staleAssignedAt } });
 
-    expect(
-      (await tasksFor(merchandiser)).filter((t) => t.protoWorkId === protoWorkId).map((t) => t.type),
-    ).toEqual(["RECONFIRM_DELIVERY_DATE"]);
+    const staleTasks = (await tasksFor(merchandiser)).filter((t) => t.protoWorkId === protoWorkId);
+    expect(staleTasks.map((t) => t.type)).toEqual(["RECONFIRM_DELIVERY_DATE"]);
+    // U3: the one task type that's pinned first as overdue, since existing
+    // at all already means the reconfirmation interval has passed.
+    expect(staleTasks[0].overdue).toBe(true);
+    expect(new Date(staleTasks[0].occurredAt).getTime()).toBe(staleAssignedAt.getTime());
 
     const reconfirmed = await merchandiser
       .post(`/proto-work/${protoWorkId}/delivery-confirmations`)

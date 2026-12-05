@@ -4,6 +4,8 @@ import {
   getAbsoluteSessionTtlSeconds,
   getAccessTokenTtlSeconds,
   getAllowedOrigins,
+  getBusinessTimezone,
+  getDeliveryReconfirmationIntervalDays,
   getIdleTimeoutSeconds,
   getJwtSecret,
 } from "../src/config";
@@ -14,6 +16,8 @@ const original = {
   CORS_ALLOWED_ORIGINS: process.env.CORS_ALLOWED_ORIGINS,
   REFRESH_IDLE_TIMEOUT_SECONDS: process.env.REFRESH_IDLE_TIMEOUT_SECONDS,
   REFRESH_ABSOLUTE_TTL_SECONDS: process.env.REFRESH_ABSOLUTE_TTL_SECONDS,
+  DELIVERY_RECONFIRMATION_INTERVAL_DAYS: process.env.DELIVERY_RECONFIRMATION_INTERVAL_DAYS,
+  BUSINESS_TIMEZONE: process.env.BUSINESS_TIMEZONE,
 };
 
 function restore(name: keyof typeof original) {
@@ -27,6 +31,8 @@ afterEach(() => {
   restore("CORS_ALLOWED_ORIGINS");
   restore("REFRESH_IDLE_TIMEOUT_SECONDS");
   restore("REFRESH_ABSOLUTE_TTL_SECONDS");
+  restore("DELIVERY_RECONFIRMATION_INTERVAL_DAYS");
+  restore("BUSINESS_TIMEZONE");
 });
 
 describe("auth config", () => {
@@ -142,5 +148,39 @@ describe("CORS allowlist config", () => {
     delete process.env.JWT_EXPIRES_IN_SECONDS;
     process.env.CORS_ALLOWED_ORIGINS = "*";
     expect(() => assertAuthConfig()).toThrow(/wildcard/);
+  });
+});
+
+describe("delivery reconfirmation interval (ADR 0015)", () => {
+  it("defaults to 7 days", () => {
+    delete process.env.DELIVERY_RECONFIRMATION_INTERVAL_DAYS;
+    expect(getDeliveryReconfirmationIntervalDays()).toBe(7);
+  });
+
+  it("reads a configured interval and rejects nonsense", () => {
+    process.env.DELIVERY_RECONFIRMATION_INTERVAL_DAYS = "14";
+    expect(getDeliveryReconfirmationIntervalDays()).toBe(14);
+
+    for (const bad of ["0", "-5", "1.5", "soon"]) {
+      process.env.DELIVERY_RECONFIRMATION_INTERVAL_DAYS = bad;
+      expect(() => getDeliveryReconfirmationIntervalDays()).toThrow(/positive integer/);
+    }
+  });
+});
+
+describe("business timezone (U4, ADR 0015 addendum)", () => {
+  it("defaults to Europe/London (NiTISI operates in the UK)", () => {
+    delete process.env.BUSINESS_TIMEZONE;
+    expect(getBusinessTimezone()).toBe("Europe/London");
+  });
+
+  it("reads a configured IANA timezone", () => {
+    process.env.BUSINESS_TIMEZONE = "America/New_York";
+    expect(getBusinessTimezone()).toBe("America/New_York");
+  });
+
+  it("rejects a timezone Intl doesn't recognize", () => {
+    process.env.BUSINESS_TIMEZONE = "Not/A_Zone";
+    expect(() => getBusinessTimezone()).toThrow(/not a recognized IANA timezone/);
   });
 });
