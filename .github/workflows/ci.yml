@@ -28,6 +28,19 @@ jobs:
       # Same seeded password - every seed.ts user shares SEED_USER_PASSWORD.
       E2E_DESIGNER2_EMAIL: designer2@kyvera.dev
       E2E_DESIGNER2_PASSWORD: ci-only-seed-password-not-used-anywhere-else
+      # The rest of the Stage 3->5 smoke test's roles - same seeded password.
+      E2E_DESIGNER_EMAIL: designer@kyvera.dev
+      E2E_DESIGNER_PASSWORD: ci-only-seed-password-not-used-anywhere-else
+      E2E_ENGINEERING_EMAIL: engineering@kyvera.dev
+      E2E_ENGINEERING_PASSWORD: ci-only-seed-password-not-used-anywhere-else
+      E2E_MANAGEMENT_EMAIL: management@kyvera.dev
+      E2E_MANAGEMENT_PASSWORD: ci-only-seed-password-not-used-anywhere-else
+      E2E_FINANCE_EMAIL: finance@kyvera.dev
+      E2E_FINANCE_PASSWORD: ci-only-seed-password-not-used-anywhere-else
+      E2E_MERCHANDISER_EMAIL: merchandiser@kyvera.dev
+      E2E_MERCHANDISER_PASSWORD: ci-only-seed-password-not-used-anywhere-else
+      E2E_MERCHANDISER2_EMAIL: merchandiser2@kyvera.dev
+      E2E_MERCHANDISER2_PASSWORD: ci-only-seed-password-not-used-anywhere-else
     services:
       postgres:
         image: postgres:16-alpine
