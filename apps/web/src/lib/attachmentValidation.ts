@@ -19,3 +19,26 @@ export function fileListError(files: File[]): string | null {
   }
   return null
 }
+
+function fileIdentity(file: File): string {
+  return `${file.name}:${file.size}:${file.lastModified}`
+}
+
+/**
+ * U1: picking files a second (or third...) time must *add* to the current
+ * selection, not replace it - `<input type="file" multiple>`'s own
+ * behavior otherwise. A file already selected (same name + size +
+ * `lastModified` - the cheapest reasonable identity check without reading
+ * file contents) is dropped from `added` rather than appended again.
+ */
+export function mergeFileSelections(existing: File[], added: File[]): File[] {
+  const seen = new Set(existing.map(fileIdentity))
+  const merged = [...existing]
+  for (const file of added) {
+    const key = fileIdentity(file)
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(file)
+  }
+  return merged
+}

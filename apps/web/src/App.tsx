@@ -7,12 +7,15 @@ import { IdleWarningBanner } from './components/IdleWarningBanner'
 import { NotFoundPage } from './components/NotFoundPage'
 import { AccountPage } from './pages/AccountPage'
 import { LoginPage } from './pages/LoginPage'
+import { ManufacturersPage } from './pages/ManufacturersPage'
 import { MyTasksPage } from './pages/MyTasksPage'
 import { NotificationsPage } from './pages/NotificationsPage'
 import { ProjectDetailPage } from './pages/ProjectDetailPage'
 import { ProjectListPage } from './pages/ProjectListPage'
 import { ProtoRequestDetailPage } from './pages/ProtoRequestDetailPage'
 import { ProtoRequestListPage } from './pages/ProtoRequestListPage'
+import { ProtoWorkDetailPage } from './pages/ProtoWorkDetailPage'
+import { ProtoWorkListPage } from './pages/ProtoWorkListPage'
 import { TechPackDetailPage } from './pages/TechPackDetailPage'
 import { UsersPage } from './pages/UsersPage'
 
@@ -49,10 +52,20 @@ function App() {
             <Route path="/tech-packs/:id" element={<TechPackDetailPage />} />
             <Route path="/proto-requests" element={<ProtoRequestListPage />} />
             <Route path="/proto-requests/:id" element={<ProtoRequestDetailPage />} />
+            <Route path="/proto-work" element={<ProtoWorkListPage />} />
+            <Route path="/proto-work/:id" element={<ProtoWorkDetailPage />} />
+            <Route
+              path="/manufacturers"
+              element={
+                <RequireRole roles={['PMO', 'ADMIN']}>
+                  <ManufacturersPage />
+                </RequireRole>
+              }
+            />
             <Route
               path="/users"
               element={
-                <RequireRole role="ADMIN">
+                <RequireRole roles={['ADMIN']}>
                   <UsersPage />
                 </RequireRole>
               }

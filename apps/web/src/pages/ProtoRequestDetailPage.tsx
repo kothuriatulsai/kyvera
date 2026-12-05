@@ -2,7 +2,8 @@ import { Link, useParams } from 'react-router'
 import { fetchProtoRequest } from '../api/protoRequests'
 import { AsyncView } from '../components/AsyncView'
 import { DownloadAttachmentButton } from '../components/DownloadAttachmentButton'
-import { useAsync } from '../hooks/useAsync'
+import { ProtoRequestStage4Panel } from '../components/ProtoRequestStage4Panel'
+import { useAsyncWithReload } from '../hooks/useAsync'
 import { formatDate } from '../lib/format'
 
 export function ProtoRequestDetailPage() {
@@ -12,7 +13,7 @@ export function ProtoRequestDetailPage() {
   // response itself (ADR 0013) - Finance/Merchandiser can't follow up with
   // GET /tech-packs/:id the way an earlier version of this page did; that
   // call 404s for them, since they never browse Tech Packs directly.
-  const state = useAsync(() => fetchProtoRequest(id), id)
+  const { state, reload } = useAsyncWithReload(() => fetchProtoRequest(id), id)
 
   return (
     <section>
@@ -71,6 +72,8 @@ export function ProtoRequestDetailPage() {
             ) : (
               <p className="muted">No files on this version.</p>
             )}
+
+            <ProtoRequestStage4Panel protoRequest={protoRequest} onChanged={reload} />
           </>
         )}
       </AsyncView>

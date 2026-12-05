@@ -1,3 +1,5 @@
+import { myActivityChanged } from '../lib/activityEvents'
+
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:4000'
 
 export class ApiError extends Error {
@@ -120,6 +122,11 @@ async function rawFetch(path: string, options: RawRequestOptions, isRetry = fals
 
 async function rawRequest<T>(path: string, options: RawRequestOptions): Promise<T> {
   const res = await rawFetch(path, options)
+  // B2/B3: every successful authenticated write might change this user's
+  // own tasks or notifications - see lib/activityEvents.ts's doc comment
+  // for why this is the one deliberately coarse choke point for that,
+  // rather than threading a signal through every individual mutation.
+  if (options.method !== 'GET' && options.authenticated) myActivityChanged.emit()
   if (res.status === 204) return undefined as T
   return (await res.json()) as T
 }

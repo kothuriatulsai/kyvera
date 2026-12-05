@@ -1,4 +1,12 @@
-import type { Project, TechPackDetail, TechPackListItem, TechPackVersion, UserRole } from '@kyvera/shared-types'
+import type {
+  Project,
+  ProtoRequest,
+  ProtoWork,
+  TechPackDetail,
+  TechPackListItem,
+  TechPackVersion,
+  UserRole,
+} from '@kyvera/shared-types'
 
 /**
  * Who may do what in the SOP domain (Project, TechPack, ...), one function per
@@ -17,6 +25,19 @@ export function canCreateProject(role: UserRole): boolean {
 /** ADR 0013: PMO/ADMIN manage a Project's membership. */
 export function canManageMembers(role: UserRole): boolean {
   return role === 'PMO' || role === 'ADMIN'
+}
+
+/** Mirrors `visibility.ts`'s `SEE_ALL_ROLES` (API) - ADMIN/PMO/MANAGEMENT
+ * already see every Project regardless of membership, so removing their
+ * membership row wouldn't change anything they can see or do. "Remove" is
+ * hidden for them rather than offered as a button that appears to work but
+ * accomplishes nothing (B4 stopgap - PMO's own entry here comes back out
+ * once A1 makes PMO project-scoped; ADMIN/MANAGEMENT stay see-all for good,
+ * so theirs doesn't). */
+const SEE_ALL_ROLES: readonly UserRole[] = ['ADMIN', 'PMO', 'MANAGEMENT']
+
+export function canBeRemovedFromProject(role: UserRole): boolean {
+  return !SEE_ALL_ROLES.includes(role)
 }
 
 /**
@@ -111,4 +132,108 @@ export function canDecide(
   if (role !== 'MANAGEMENT') return false
   if (techPack.voidedAt !== null || hasApprovedVersion(techPack) || techPack.hasPendingNewerVersion) return false
   return latestVersion.confirmation !== null
+}
+
+// ---------------------------------------------------------------------------
+// Slice B: Manufacturer master, Proto Request Stage 4, Proto Work Stage 5
+// (ADR 0015 in the API). Most write gates below carve ADMIN in (point 10) -
+// none of this is the Engineering-confirm/Management-decide style
+// adjudication ADR 0009 named. The three exceptions, revised 2026-11-10,
+// are `canReconfirmDeliveryDate`/`canPostProtoWorkUpdate`/
+// `canCompleteProtoWork` - see their own doc comments.
+// ---------------------------------------------------------------------------
+
+/** PMO/ADMIN only, end to end (`/manufacturers`) - ADR 0015 point 1. */
+export function canManageManufacturers(role: UserRole): boolean {
+  return role === 'PMO' || role === 'ADMIN'
+}
+
+type ProtoRequestStage4 = Pick<ProtoRequest, 'manufacturerId' | 'poAttachment' | 'confirmedAt'>
+
+/** PMO/ADMIN, any time before confirmation - reassignment is allowed, not
+ * just a first assignment (ADR 0015 point 2). */
+export function canAssignManufacturer(role: UserRole, protoRequest: ProtoRequestStage4): boolean {
+  if (role !== 'PMO' && role !== 'ADMIN') return false
+  return protoRequest.confirmedAt === null
+}
+
+/** FINANCE/ADMIN, only once a manufacturer is assigned, no PO yet, and not
+ * confirmed - mirrors `protoRequestService.uploadPo`'s own 400/409s exactly,
+ * so the button is never offered somewhere the API would refuse it anyway. */
+export function canUploadPo(role: UserRole, protoRequest: ProtoRequestStage4): boolean {
+  if (role !== 'FINANCE' && role !== 'ADMIN') return false
+  if (protoRequest.confirmedAt !== null) return false
+  return protoRequest.manufacturerId !== null && protoRequest.poAttachment === null
+}
+
+/** PMO/ADMIN, only once both a manufacturer and a PO are set, and not
+ * confirmed yet - mirrors `protoRequestService.confirmProtoRequest`. */
+export function canConfirmProtoRequest(role: UserRole, protoRequest: ProtoRequestStage4): boolean {
+  if (role !== 'PMO' && role !== 'ADMIN') return false
+  if (protoRequest.confirmedAt !== null) return false
+  return protoRequest.manufacturerId !== null && protoRequest.poAttachment !== null
+}
+
+type ProtoWorkAssignment = Pick<ProtoWork, 'status' | 'assignedMerchandiserId'>
+
+/** PMO/ADMIN, any time before completion - reassignment is allowed, same
+ * shape as `canAssignManufacturer` (ADR 0015's own `assignMerchandiser`). */
+export function canAssignMerchandiser(role: UserRole, protoWork: Pick<ProtoWork, 'status'>): boolean {
+  if (role !== 'PMO' && role !== 'ADMIN') return false
+  return protoWork.status !== 'COMPLETED'
+}
+
+/**
+ * ADR 0015 point 7 (revised 2026-11-08), and point 10 (revised 2026-11-10):
+ * once someone is assigned, only that Merchandiser - not any MERCHANDISER
+ * member of the Project, and not ADMIN either - may reconfirm the delivery
+ * date or complete the work. This is the assigned person's own job; if
+ * they're unavailable, PMO reassigns rather than an admin standing in with
+ * no record of why (ADR 0009's reasoning, applied here even though this
+ * isn't two-party adjudication). A still-QUEUED ProtoWork (nobody assigned)
+ * has no one who can do this yet - the 409 that causes is a business-rule
+ * failure, not a role problem.
+ */
+function isAssignedMerchandiser(role: UserRole, actorId: string, protoWork: ProtoWorkAssignment): boolean {
+  return role === 'MERCHANDISER' && protoWork.assignedMerchandiserId === actorId
+}
+
+/** MERCHANDISER (the assignee only), while not yet completed - no ADMIN
+ * carve-in (revised 2026-11-10). */
+export function canReconfirmDeliveryDate(
+  role: UserRole,
+  actorId: string,
+  protoWork: ProtoWorkAssignment,
+): boolean {
+  if (!isAssignedMerchandiser(role, actorId, protoWork)) return false
+  return protoWork.status !== 'COMPLETED'
+}
+
+/**
+ * PMO/ENGINEERING may always post (no ownership restriction - the
+ * assignment check only ever applied to MERCHANDISER, ADR 0015 point 7); a
+ * MERCHANDISER may only if they're the assignee. No ADMIN carve-in either
+ * way (revised 2026-11-10), even though PMO/ENGINEERING's own access here
+ * isn't ownership-restricted. Not once completed, regardless of role.
+ */
+export function canPostProtoWorkUpdate(
+  role: UserRole,
+  actorId: string,
+  protoWork: ProtoWorkAssignment & Pick<ProtoWork, 'status'>,
+): boolean {
+  if (protoWork.status === 'COMPLETED') return false
+  if (role === 'PMO' || role === 'ENGINEERING') return true
+  return isAssignedMerchandiser(role, actorId, protoWork)
+}
+
+/** MERCHANDISER (the assignee only), and only once actually assigned -
+ * `completeProtoWork` 409s a still-`QUEUED` ProtoWork (ADR 0015 point 8).
+ * No ADMIN carve-in (revised 2026-11-10). */
+export function canCompleteProtoWork(
+  role: UserRole,
+  actorId: string,
+  protoWork: ProtoWorkAssignment,
+): boolean {
+  if (!isAssignedMerchandiser(role, actorId, protoWork)) return false
+  return protoWork.status === 'ASSIGNED'
 }
