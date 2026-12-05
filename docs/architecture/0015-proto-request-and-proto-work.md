@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted and implemented, 2026-11-06. Point 7 revised 2026-11-08, before merge.
+Accepted and implemented, 2026-11-06. Point 7 revised 2026-11-08, before
+merge. Points 7 and 10 revised again 2026-11-10, after merge, while building
+Slice B's web UI - see the dated note under point 10 and in Consequences.
 
 ## Context
 
@@ -117,12 +119,13 @@ wasn't theirs, with no record of why they were touching it. The check
 is actually assigned - a `ProtoWork` still `QUEUED` (`assignedMerchandiserId`
 null) skips it entirely, so "nobody's assigned yet" stays a 409 business-
 rule failure (from the caller's own check) rather than a 403 blaming
-whichever Merchandiser happened to call it. `ADMIN` is unaffected - it was
-never "assigned" to begin with, so the check never matches it. PMO/ADMIN's
-own actions (assign, reassign) are untouched; this only restricts the three
+whichever Merchandiser happened to call it. PMO/ADMIN's own actions
+(assign, reassign) are untouched; this only restricts the three
 Merchandiser-facing writes. A `GET` is still layer-A-only, unrestricted - a
 non-assigned member Merchandiser can still *see* the Proto Work, just not
-act on it.
+act on it. **`ADMIN` was originally unaffected by this check too (it was
+never "assigned" to begin with) - see point 10's 2026-11-10 revision,
+which removed that carve-in at the route level instead.**
 
 **8. Completion requires having been assigned first** - `complete` 409s a
 `ProtoWork` still `QUEUED`, matching the SOP's own sequencing (assign, then
@@ -135,24 +138,43 @@ layer A only**, the identical rule ADR 0013 already set for `ProtoRequest`
 member of (or sees all of) the Project sees its Proto Work the same way it
 already sees that Project's Proto Requests.
 
-**10. ADMIN is a carve-in on every new gate, not a carve-out.** ADR 0009's
-"no ADMIN carve-out" is a *named, narrow* exception for two specific
+**10. ADMIN is a carve-in on every new gate, not a carve-out - except the
+three Merchandiser-ownership gates point 7 added, revised 2026-11-10.** ADR
+0009's "no ADMIN carve-out" is a *named, narrow* exception for two specific
 technical sign-off gates (Engineering confirm / Management decide) -
-genuine adjudication between independent parties. Nothing in Slice B is
-that: PMO assigning a manufacturer or confirming, Finance uploading a PO, a
-Merchandiser reconfirming a date, are all single-party operational actions,
-the same category ADR 0007/0009 already put PMO's "create a Project" in
-(which includes ADMIN). So every new write gate lists ADMIN alongside its
-primary role(s).
+genuine adjudication between independent parties. Most of Slice B isn't
+that: PMO assigning a manufacturer or confirming, Finance uploading a PO,
+PMO assigning a Merchandiser, are all single-party operational actions, the
+same category ADR 0007/0009 already put PMO's "create a Project" in (which
+includes ADMIN) - those gates still carve ADMIN in.
+
+**Revised 2026-11-10**, while building Slice B's web UI: `delivery-
+confirmations`, `updates`, and `complete` - the three gates point 7 already
+tied to *the specifically assigned Merchandiser* - no longer carve ADMIN in
+either, at the route level (`protoWorkRoutes`, not inside
+`assertIsAssignedMerchandiser`, which ADMIN can no longer reach at all for
+these three). Once an action is "this named person's job", not merely
+"some PMO/Finance/whoever did it", ADR 0009's own reasoning - sign-off
+should reflect a real decision by the party actually responsible, not an
+administrative stand-in - applies just as much as it does to Engineering
+confirm or Management decide, even though these aren't adjudication between
+two parties. If the assigned Merchandiser is unavailable, PMO reassigns
+(point 7's reassignment is unrestricted) rather than an admin acting in
+their place with no record of why. `PMO`'s own `assign`/reassign action is
+untouched - it still carves ADMIN in, since *that* is the single-party
+operational action, same as ever.
 
 **11. "My tasks" (ADR 0014) gains three PMO contributions** (a Proto
 Request with no manufacturer -> `ASSIGN_MANUFACTURER`; manufacturer + PO
 set, not yet confirmed -> `CONFIRM_PROTO_REQUEST`; a `ProtoWork` still
 `QUEUED` -> `ASSIGN_MERCHANDISER`) **plus the first tasks FINANCE and
 MERCHANDISER have ever had** (`UPLOAD_PO`; `RECONFIRM_DELIVERY_DATE`, gated
-by a new `DELIVERY_RECONFIRMATION_INTERVAL_DAYS = 7` constant - the SOP only
-says "regular intervals", so this is a judgment call kept as one easily-
-revisited constant, not parsed from the source document). **ENGINEERING
+by a `DELIVERY_RECONFIRMATION_INTERVAL_DAYS` interval, default 7 days - the
+SOP only says "regular intervals", so this is a judgment call. Revised
+2026-11-11: moved from a bare constant in `taskService.ts` to
+`config.getDeliveryReconfirmationIntervalDays()`, env-configurable like
+every other tunable in that module - not parsed from the source document
+either way, just one less code change to revisit it now). **ENGINEERING
 gets no new task** for Stage 5 despite being named a process owner in the
 SOP's role table - no concrete system action is described for them there
 (unlike Stage 3's explicit "reviews... confirms"), so adding one would be
@@ -169,6 +191,57 @@ isn't modeled yet to receive it - the same thing ADR 0014 already did for
 approve/reject, where the notification exists ahead of the task list entry
 it will eventually pair with.
 
+**Added 2026-12-03 (U3): `Task` (ADR 0014) gains `occurredAt` and
+`overdue`.** `occurredAt` is the timestamp of whichever event actually
+created the task - a Tech Pack's/Project's own `createdAt` for a bare
+existence task, a remark's `createdAt` for `ADDRESS_REMARKS`, a version's
+`uploadedAt` for `REVIEW_VERSION`, a confirmation's `confirmedAt` for
+`DECIDE_VERSION`, a PO attachment's `uploadedAt` for `CONFIRM_PROTO_REQUEST`,
+and so on per `taskService`'s own per-type logic - computed server-side so
+`MyTasksPage` doesn't re-derive any of this, just sorts by the string it's
+given. `overdue` is `true` only for `RECONFIRM_DELIVERY_DATE`: the one task
+type the SOP describes as prompted at a deadline (step 22), and the only one
+`DELIVERY_RECONFIRMATION_INTERVAL_DAYS` staleness check already exists for -
+existing at all already means the interval has passed, so it's always
+`true` when present, never computed any other way. `MyTasksPage` sorts
+overdue tasks first, then newest-first by `occurredAt` within each group;
+no other task type is treated as overdue, since the SOP names no deadline
+for any of them.
+
+**Added 2026-12-03 (U4): a business timezone, for "is this delivery date in
+the past".** Neither the Stage 4 agreed delivery date
+(`confirmProtoRequest`) nor the Stage 5 reconfirmation
+(`addDeliveryConfirmation`) previously rejected a past date at all. Both now
+require a date strictly after "today" - today itself doesn't count as
+"future" either - evaluated against a **business timezone**, not whichever
+timezone the process or the browser happens to be in. **The SOP is silent
+on which timezone "today" means**; this picks **`Europe/London`** as the
+default because **NiTISI operates in the UK** -
+`packages/shared-types`' `BUSINESS_TIMEZONE` constant, read by both sides:
+the API's `config.getBusinessTimezone()` (env-overridable via
+`BUSINESS_TIMEZONE`, validated at boot like every other tunable in that
+module) for the check that actually matters, and the web app's
+`lib/deliveryDate.ts` for the picker `min`/typed-date UX, which always
+validates against the literal constant since it has no way to learn about
+a server-side override (not expected to matter in practice - no other
+client config is fetched that way either). A date-only value (from
+`requireDate`/`<input type="date">`) carries no time-of-day to re-interpret
+through a timezone - it already names one unambiguous calendar day - so
+it's compared as a bare `YYYY-MM-DD` string against `calendarDateIn`'s
+reading of "today," not re-parsed through the timezone itself
+(`businessClock.ts`). `Europe/London` itself switches between GMT (UTC+0)
+and BST (UTC+1) twice a year; `calendarDateIn`'s `Intl.DateTimeFormat`
+handles that automatically, so nothing here has to track the switch dates
+itself. This is deliberately **not** applied to `RECONFIRM_DELIVERY_DATE`'s
+own staleness check (U3, above): that compares elapsed wall-clock time
+against an interval in days, not two calendar dates, so it isn't biased by
+which timezone "now" is read in the way a calendar-date comparison would
+be - one "what is now" question, two different kinds of check, resolved
+once here rather than twice. Boundary-tested in
+`apps/api/tests/businessClock.test.ts` with instants where UTC's and
+London's calendar dates disagree, in both the BST (summer) and GMT
+(winter) halves of the year.
+
 ## Consequences
 
 - `Attachment` now has two nullable owner columns (`techPackVersionId`,
@@ -182,7 +255,14 @@ it will eventually pair with.
   `activeIdsByRole` already supported `"PMO"`, no change needed there.
 - `taskService` gained a second judgment-call constant alongside none
   before it - `DELIVERY_RECONFIRMATION_INTERVAL_DAYS` - worth revisiting if
-  NiTISI ever states a real interval.
+  NiTISI ever states a real interval. (2026-11-11) Moved to
+  `config.getDeliveryReconfirmationIntervalDays()` (default 7, validated -
+  and now checked at boot in `index.ts`, same as every `assertAuthConfig`
+  value - a positive integer); `.env.example` documents the
+  `DELIVERY_RECONFIRMATION_INTERVAL_DAYS` override. Still a judgment call,
+  just an env-configurable one now, matching the shape every other tunable
+  in `config.ts` already uses rather than being the one bare constant left
+  in a service file.
 - Every new write service follows the lock-then-check-then-write shape
   `techPackReviewService`/`techPackDecisionService` already established
   (`lockById` under `FOR UPDATE` before any business-rule check), so Stage
@@ -208,14 +288,53 @@ it will eventually pair with.
   code); `protoWorkService.addUpdate` had no `COMPLETED` guard at all, so a
   chat update could be posted on work that was already done. Both now 400/
   409 respectively, matching every other Stage 4/5 precondition.
+- (2026-11-10) `manufacturerService.requireActiveManufacturer` now throws
+  `ValidationError` (400), not `ConflictError` (409) - found while building
+  the web UI's manufacturer picker and noticing it didn't match
+  `protoWorkService.assignMerchandiser`'s equivalent check ("Only an active
+  user can be assigned to a Proto Work", already 400). Assigning a
+  deactivated Manufacturer and assigning a deactivated User are the same
+  kind of mistake (a caller referencing an inactive id), so they get the
+  same status code now. `apps/api/tests/protoWork.test.ts`'s "deactivated
+  manufacturer" test updated to expect 400.
+- (2026-11-10) Web UI: the merchandiser-assign picker (`AssignMerchandiserControl`)
+  now shows each candidate's active (`ASSIGNED`, not yet `COMPLETED`) Proto
+  Work count, computed client-side from `GET /proto-work?status=ASSIGNED`
+  with no `projectId` filter (PMO/ADMIN are see-all, so this is a genuinely
+  system-wide count, not a per-Project one) - the SOP's own step 20 says to
+  consider workload when assigning; this makes that concrete instead of a
+  blind pick, no API change needed since the data already existed. When a
+  Project has no active Merchandiser member at all, the control now links to
+  that Project's Team section instead of a dead end - see the alternative
+  below for why this wasn't instead "auto-add whoever gets assigned as a
+  member". This client-side aggregation (and the Work Queue's "Mine" filter,
+  same idea) depends on `GET /proto-work` staying unpaginated, like every
+  other SOP list endpoint except `/me/notifications` - confirmed, and pinned
+  down by a new test (`apps/api/tests/protoWork.test.ts`, "GET /proto-work is
+  not paginated") that creates rows past a typical page size and asserts all
+  of them come back, so an unnoticed future change there would fail loudly
+  on the API side rather than quietly undercounting in the UI.
+- (2026-11-10) `protoWorkRoutes`'s `requireRole` calls for
+  `delivery-confirmations`/`updates`/`complete` dropped `"ADMIN"` from their
+  role lists (point 10's revision) - found while building Slice B's web UI,
+  when matching the UI's permission functions to the API 1:1 raised the
+  question of whether the original carve-in was actually the right call for
+  gates point 7 had just made ownership-restricted. `apps/api/tests/
+  protoWork.test.ts`'s three "forbids" tables for these routes gained
+  `"ADMIN"`, labelled with the revision date so a future reader doesn't
+  mistake it for an oversight. No change to `assertIsAssignedMerchandiser`
+  itself (ADMIN already can't reach it) - only its doc comment, and the
+  `assign` route/gate, which is unaffected.
 
 ### Endpoint x role matrix
 
-ADMIN included on every write below (point 10); omitted from the table for
-width. Reads are layer A only (point 9). `MERCHANDISER` in the three
-starred rows means *the Merchandiser assigned to this Proto Work*, once one
-is assigned (point 7) - a different `MERCHANDISER` who is only a Project
-member gets 403 there, not the 201 the column implies for the assignee.
+ADMIN included on every write below *except* the three starred rows
+(revised 2026-11-10, point 10); omitted from the table for width. Reads are
+layer A only (point 9). `MERCHANDISER` in the three starred rows means *the
+Merchandiser assigned to this Proto Work*, once one is assigned (point 7) -
+a different `MERCHANDISER` who is only a Project member gets 403 there, not
+the 201 the column implies for the assignee; `ADMIN` gets 403 there too,
+unlike every other row.
 
 | Endpoint | PMO | FINANCE | ENGINEERING | MERCHANDISER | PRODUCT_DESIGNER/MANAGEMENT | non-member |
 |---|---|---|---|---|---|---|
@@ -264,3 +383,42 @@ member gets 403 there, not the 201 the column implies for the assignee.
   itself for anyone who can see that record, so there's no real need for
   Finance/Merchandiser/Engineering to browse the full roster, and keeping it
   PMO/ADMIN-only matches ADR 0013 point 6's narrow-picker precedent.
+- **Auto-adding whoever PMO assigns to a Proto Work as a Project member**
+  (recorded in `ProjectMemberHistory` like any other add), instead of
+  requiring them to already be one - considered 2026-11-10 while building
+  the Work Queue UI, where an empty candidate list (no Merchandiser member
+  yet) is a real dead end for PMO otherwise. Rejected: membership is this
+  project's access-control boundary (ADR 0013), and every existing way of
+  granting it is a deliberate, visible `POST /projects/:id/members` call -
+  making it a side effect of an unrelated action (assigning a Proto Work)
+  would grant Project-wide visibility invisibly, the kind of implicit
+  consequence this project has otherwise avoided (e.g. a rejected Tech Pack
+  gets a new TechPack number rather than a silent file swap). Chose the
+  cheaper fix instead: the picker links to the Team section when it's empty,
+  so PMO adds the member explicitly, same as always, then comes back.
+- **Keeping ADMIN as a carve-in on `delivery-confirmations`/`updates`/
+  `complete`** (this ADR's original point 10 stance) - reconsidered
+  2026-11-10 while building the web UI, where matching the UI's permission
+  functions to the API's gates 1:1 surfaced the question directly. Rejected
+  in favor of removing it: point 7 already made these three "this specific
+  person's job", not a generic operational action any PMO/Finance-shaped
+  role could stand in for - closer to ADR 0009's adjudication gates than to
+  the rest of Slice B's single-party actions, even though no two parties are
+  adjudicating here. An admin quietly completing someone else's assigned
+  work, with no record of why, is exactly the kind of silent stand-in this
+  project has otherwise avoided; PMO reassigning is the visible equivalent.
+- **The browser's own local timezone, or each user's individually, for
+  "today" (U4)** - considered since it needs no shared constant at all.
+  Rejected: a delivery date is a fact about the business's manufacturing
+  schedule, not about whoever happens to be looking at it - two PMOs in
+  different timezones confirming the same date on the same day shouldn't
+  get different accept/reject answers, and the API's own rejection (the
+  check that actually matters) has no browser timezone to read in the first
+  place. A single business timezone, read in the same way by both sides,
+  avoids that.
+- **UTC for "today" (U4)**, on the reasoning that it's always unambiguous
+  and needs no IANA zone data - rejected because it answers a different
+  question than the one being asked. "Today" here means the business's own
+  calendar day, and UTC is just as arbitrary a choice as any other zone for
+  that purpose; `Europe/London` was picked instead because NiTISI operates
+  in the UK, not because UTC was unworkable on technical grounds.
