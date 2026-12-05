@@ -19,6 +19,10 @@ function AuthedNav({ session, logout }: { session: Session; logout: () => void }
         <NavLink to="/">My tasks{taskCount ? ` (${taskCount})` : ''}</NavLink>
         <NavLink to="/projects">Projects</NavLink>
         <NavLink to="/proto-requests">Proto Requests</NavLink>
+        <NavLink to="/proto-work">Work Queue</NavLink>
+        {(session.user.role === 'PMO' || session.user.role === 'ADMIN') && (
+          <NavLink to="/manufacturers">Manufacturers</NavLink>
+        )}
         {session.user.role === 'ADMIN' && <NavLink to="/users">Users</NavLink>}
       </nav>
       <div className="account">

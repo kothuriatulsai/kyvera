@@ -161,13 +161,13 @@ describe("POST /proto-requests/:id/manufacturer (Stage 4, step 15-16)", () => {
     expect(res.status).toBe(404);
   });
 
-  it("409s a deactivated manufacturer", async () => {
+  it("400s a deactivated manufacturer (revised 2026-11-10 - was 409, now matches assignMerchandiser's equivalent check)", async () => {
     const { pmo, protoRequestId, manufacturerId } = await setUpApprovedProtoRequest();
     expect((await pmo.post(`/manufacturers/${manufacturerId}/deactivate`)).status).toBe(200);
 
     const res = await assignManufacturer(pmo, protoRequestId, manufacturerId);
 
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(400);
     await pmo.post(`/manufacturers/${manufacturerId}/reactivate`);
   });
 });
@@ -244,6 +244,22 @@ describe("POST /proto-requests/:id/confirm (Stage 4, step 19)", () => {
     const res = await confirmProtoRequest(pmo, protoRequestId);
 
     expect(res.status).toBe(400);
+  });
+
+  // U4: the API-side check is the one that actually matters - a client-side
+  // picker restriction alone can be bypassed by calling this directly.
+  it.each([
+    ["yesterday", new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10)],
+    ["today", new Date().toISOString().slice(0, 10)],
+  ])("rejects a delivery date of %s", async (_label, agreedDeliveryDate) => {
+    const { pmo, protoRequestId, manufacturerId, finance } = await setUpApprovedProtoRequest();
+    await assignManufacturer(pmo, protoRequestId, manufacturerId);
+    await uploadPo(finance, protoRequestId);
+
+    const res = await confirmProtoRequest(pmo, protoRequestId, { agreedDeliveryDate });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/future/);
   });
 
   it("confirms, creates a queued ProtoWork, and notifies every other active PMO (not the confirming actor)", async () => {
@@ -387,8 +403,21 @@ describe("POST /proto-work/:id/delivery-confirmations and /updates (Stage 5, ste
     expect(res.body.deliveryConfirmations[0].notes).toBe("manufacturer slipped a bit");
   });
 
-  it.each(["PMO", "FINANCE", "PRODUCT_DESIGNER", "ENGINEERING", "MANAGEMENT"] as UserRole[])(
-    "forbids %s from reconfirming",
+  // U4: same API-side rejection as the Stage 4 confirm above.
+  it.each([
+    ["yesterday", new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10)],
+    ["today", new Date().toISOString().slice(0, 10)],
+  ])("rejects a reconfirmed delivery date of %s", async (_label, deliveryDate) => {
+    const { merchandiser, protoWorkId } = await setUpAssigned();
+
+    const res = await merchandiser.post(`/proto-work/${protoWorkId}/delivery-confirmations`).send({ deliveryDate });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/future/);
+  });
+
+  it.each(["PMO", "FINANCE", "PRODUCT_DESIGNER", "ENGINEERING", "MANAGEMENT", "ADMIN"] as UserRole[])(
+    "forbids %s from reconfirming (no ADMIN carve-in, revised 2026-11-10)",
     async (role) => {
       const { protoWorkId } = await setUpAssigned();
       const { agent } = await createTestUser(app, role);
@@ -421,7 +450,7 @@ describe("POST /proto-work/:id/delivery-confirmations and /updates (Stage 5, ste
     },
   );
 
-  it.each(["FINANCE", "PRODUCT_DESIGNER", "MANAGEMENT"] as UserRole[])("forbids %s from posting an update", async (role) => {
+  it.each(["FINANCE", "PRODUCT_DESIGNER", "MANAGEMENT", "ADMIN"] as UserRole[])("forbids %s from posting an update (no ADMIN carve-in, revised 2026-11-10)", async (role) => {
     const { protoWorkId } = await setUpAssigned();
     const { agent } = await createTestUser(app, role);
 
@@ -481,8 +510,8 @@ describe("POST /proto-work/:id/complete (Stage 5, step 23)", () => {
     expect(reassign.status).toBe(409);
   });
 
-  it.each(["PMO", "FINANCE", "PRODUCT_DESIGNER", "ENGINEERING", "MANAGEMENT"] as UserRole[])(
-    "forbids %s",
+  it.each(["PMO", "FINANCE", "PRODUCT_DESIGNER", "ENGINEERING", "MANAGEMENT", "ADMIN"] as UserRole[])(
+    "forbids %s (no ADMIN carve-in, revised 2026-11-10)",
     async (role) => {
       const { pmo, merchandiserId, protoWorkId } = await setUpQueuedProtoWork();
       await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId });
@@ -550,5 +579,57 @@ describe("Proto Work ownership - a second MERCHANDISER member is not the assigne
       .send({ deliveryDate: "2027-02-01" });
 
     expect(res.status).toBe(201);
+  });
+});
+
+describe("GET /proto-work is not paginated", () => {
+  // The web UI's assign-merchandiser picker computes workload counts and a
+  // Merchandiser's "Mine" filter by fetching this list and reducing it
+  // client-side (no `?limit=`/`?cursor=` of its own) - both would silently
+  // go wrong past one page if this endpoint ever gained pagination without
+  // the web code changing too. This pins the current contract so that
+  // change can't land unnoticed. `GET /me/notifications` is this codebase's
+  // only deliberately paginated list (ADR 0014, DEFAULT_PAGE_SIZE 20) - this
+  // test creates enough rows to exceed that by a comfortable margin, as a
+  // stand-in for "any page size a future implementation might pick".
+  const BULK_COUNT = 25;
+
+  it("returns every matching row, not just a page of them", async () => {
+    const { pmo, project, designerId } = await setUpApprovedProtoRequest();
+
+    const createdIds: string[] = [];
+    for (let i = 0; i < BULK_COUNT; i++) {
+      // Below the HTTP layer, deliberately - the full Stage 3/4 flow per row
+      // isn't the point here, just whether findMany caps what it returns.
+      const techPack = await prisma.techPack.create({
+        data: { project: { connect: { id: project.id } }, createdBy: { connect: { id: designerId } } },
+      });
+      createdTechPackIds.push(techPack.id);
+      const version = await prisma.techPackVersion.create({
+        data: {
+          techPack: { connect: { id: techPack.id } },
+          versionNumber: 1,
+          uploadedBy: { connect: { id: designerId } },
+        },
+      });
+      const protoRequest = await prisma.protoRequest.create({
+        data: { project: { connect: { id: project.id } }, techPackVersion: { connect: { id: version.id } } },
+      });
+      const protoWork = await prisma.protoWork.create({
+        data: {
+          project: { connect: { id: project.id } },
+          protoRequest: { connect: { id: protoRequest.id } },
+          currentDeliveryDate: new Date("2027-01-15"),
+        },
+      });
+      createdIds.push(protoWork.id);
+    }
+
+    const res = await pmo.get("/proto-work?status=QUEUED");
+
+    expect(res.status).toBe(200);
+    expect(res.body.length).toBeGreaterThanOrEqual(BULK_COUNT);
+    const returnedIds = new Set(res.body.map((pw: { id: string }) => pw.id));
+    expect(createdIds.every((id) => returnedIds.has(id))).toBe(true);
   });
 });

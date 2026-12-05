@@ -1,16 +1,12 @@
 import type { Prisma, UserRole } from "@prisma/client";
 import type { Task } from "@kyvera/shared-types";
+import { getDeliveryReconfirmationIntervalDays } from "../config";
 import * as techPackRepository from "../repositories/techPackRepository";
 import * as projectRepository from "../repositories/projectRepository";
 import * as protoRequestRepository from "../repositories/protoRequestRepository";
 import * as protoWorkRepository from "../repositories/protoWorkRepository";
 import type { Actor } from "./tokenService";
 import * as visibility from "./visibility";
-
-// ADR 0015: the SOP only says "regular intervals" for Stage 5's delivery-date
-// reconfirmation prompt (step 22) - a judgment call, not a parsed rule, kept
-// here as one constant so it's easy to revisit without touching schema.
-const DELIVERY_RECONFIRMATION_INTERVAL_DAYS = 7;
 
 /**
  * ADR 0014: "My tasks" - computed on every request, never stored. Every
@@ -29,20 +25,38 @@ async function designerTasks(actor: Actor): Promise<Task[]> {
     ...(visibleIds !== null ? { projectId: { in: visibleIds } } : {}),
   };
 
-  const [withoutVersions, withVersions] = await Promise.all([
+  const [projectsNeedingTechPack, withoutVersions, withVersions] = await Promise.all([
+    projectRepository.findManyWithoutActiveTechPack(visibleIds),
     techPackRepository.findManyWithLatestVersion({ ...scope, versions: { none: {} } }),
     techPackRepository.findManyWithLatestVersion({ ...scope, versions: { some: {} } }),
   ]);
 
-  const tasks: Task[] = withoutVersions.map((tp) => ({
-    type: "UPLOAD_FIRST_VERSION",
-    message: `Upload v1 for ${tp.code}.`,
-    link: `/tech-packs/${tp.id}`,
-    projectId: tp.projectId,
-    projectCode: tp.project.code,
-    techPackId: tp.id,
-    techPackCode: tp.code,
+  // B1 (bug): a Project with no active Tech Pack at all - the designer's
+  // very first move (SOP Stage 2, steps 4-6), previously the one state
+  // with no task for this role.
+  const tasks: Task[] = projectsNeedingTechPack.map((project) => ({
+    type: "CREATE_TECH_PACK",
+    message: `Create a Tech Pack for ${project.code}.`,
+    link: `/projects/${project.id}`,
+    projectId: project.id,
+    projectCode: project.code,
+    occurredAt: project.createdAt.toISOString(),
+    overdue: false,
   }));
+
+  for (const tp of withoutVersions) {
+    tasks.push({
+      type: "UPLOAD_FIRST_VERSION",
+      message: `Upload v1 for ${tp.code}.`,
+      link: `/tech-packs/${tp.id}`,
+      projectId: tp.projectId,
+      projectCode: tp.project.code,
+      techPackId: tp.id,
+      techPackCode: tp.code,
+      occurredAt: tp.createdAt.toISOString(),
+      overdue: false,
+    });
+  }
 
   for (const tp of withVersions) {
     const latest = tp.versions[0];
@@ -57,6 +71,8 @@ async function designerTasks(actor: Actor): Promise<Task[]> {
         techPackId: tp.id,
         techPackCode: tp.code,
         versionNumber: latest.versionNumber,
+        occurredAt: latestRemark.createdAt.toISOString(),
+        overdue: false,
       });
     }
   }
@@ -89,6 +105,8 @@ async function engineeringTasks(actor: Actor): Promise<Task[]> {
         techPackId: tp.id,
         techPackCode: tp.code,
         versionNumber: latest.versionNumber,
+        occurredAt: latest.uploadedAt.toISOString(),
+        overdue: false,
       });
     }
   }
@@ -119,6 +137,9 @@ async function managementTasks(): Promise<Task[]> {
       techPackId: tp.id,
       techPackCode: tp.code,
       versionNumber: latestConfirmed.versionNumber,
+      // Non-null: `latestConfirmed` was found via `v.confirmation !== null`.
+      occurredAt: latestConfirmed.confirmation!.confirmedAt.toISOString(),
+      overdue: false,
     });
   }
   return tasks;
@@ -127,17 +148,35 @@ async function managementTasks(): Promise<Task[]> {
 // ADR 0015 adds three PMO contributions on top of the existing "waiting for
 // design" one: a ProtoRequest with no manufacturer yet, one that's ready to
 // confirm (manufacturer + PO, not yet confirmed), and a ProtoWork still
-// sitting in the Work Queue. PMO is see-all, so none of this needs project
-// scoping, same as the existing "waiting for design" task below.
+// sitting in the Work Queue. "Add a Product Designer" is a fifth, added
+// while fixing B1 - PMO is see-all, so none of this needs project scoping,
+// same as the existing "waiting for design" task below.
 async function pmoTasks(): Promise<Task[]> {
-  const projects = await projectRepository.findManyWithoutTechPacks();
-  const tasks: Task[] = projects.map((project) => ({
+  const [projectsWithoutTechPack, projectsWithoutDesigner] = await Promise.all([
+    projectRepository.findManyWithoutTechPacks(),
+    projectRepository.findManyWithoutActiveDesigner(),
+  ]);
+  const tasks: Task[] = projectsWithoutTechPack.map((project) => ({
     type: "WAITING_FOR_DESIGN",
     message: `Waiting for design on ${project.code}.`,
     link: `/projects/${project.id}`,
     projectId: project.id,
     projectCode: project.code,
+    occurredAt: project.createdAt.toISOString(),
+    overdue: false,
   }));
+
+  for (const project of projectsWithoutDesigner) {
+    tasks.push({
+      type: "ADD_PRODUCT_DESIGNER",
+      message: `Add a Product Designer to ${project.code}.`,
+      link: `/projects/${project.id}`,
+      projectId: project.id,
+      projectCode: project.code,
+      occurredAt: project.createdAt.toISOString(),
+      overdue: false,
+    });
+  }
 
   const protoRequests = await protoRequestRepository.findManyForPmoTasks();
   for (const pr of protoRequests) {
@@ -150,6 +189,8 @@ async function pmoTasks(): Promise<Task[]> {
         projectCode: pr.project.code,
         protoRequestId: pr.id,
         protoRequestCode: pr.code,
+        occurredAt: pr.createdAt.toISOString(),
+        overdue: false,
       });
     } else if (pr.poAttachment !== null && pr.confirmedAt === null) {
       tasks.push({
@@ -160,6 +201,8 @@ async function pmoTasks(): Promise<Task[]> {
         projectCode: pr.project.code,
         protoRequestId: pr.id,
         protoRequestCode: pr.code,
+        occurredAt: pr.poAttachment.uploadedAt.toISOString(),
+        overdue: false,
       });
     }
   }
@@ -174,6 +217,8 @@ async function pmoTasks(): Promise<Task[]> {
       projectCode: pw.project.code,
       protoWorkId: pw.id,
       protoWorkCode: pw.code,
+      occurredAt: pw.createdAt.toISOString(),
+      overdue: false,
     });
   }
 
@@ -195,6 +240,9 @@ async function financeTasks(actor: Actor): Promise<Task[]> {
     projectCode: pr.project.code,
     protoRequestId: pr.id,
     protoRequestCode: pr.code,
+    // Non-null: this query already filters to `manufacturerId: { not: null }`.
+    occurredAt: pr.manufacturerAssignedAt!.toISOString(),
+    overdue: false,
   }));
 }
 
@@ -207,7 +255,7 @@ async function merchandiserTasks(actor: Actor): Promise<Task[]> {
   const assigned = await protoWorkRepository.findManyAssignedTo(actor.id, visibleIds);
 
   const staleBefore = new Date();
-  staleBefore.setDate(staleBefore.getDate() - DELIVERY_RECONFIRMATION_INTERVAL_DAYS);
+  staleBefore.setDate(staleBefore.getDate() - getDeliveryReconfirmationIntervalDays());
 
   const tasks: Task[] = [];
   for (const pw of assigned) {
@@ -221,6 +269,11 @@ async function merchandiserTasks(actor: Actor): Promise<Task[]> {
         projectCode: pw.project.code,
         protoWorkId: pw.id,
         protoWorkCode: pw.code,
+        occurredAt: lastConfirmedAt.toISOString(),
+        // U3: the only task type the SOP describes as prompted at a
+        // deadline (step 22) - existing at all already means the
+        // reconfirmation interval has passed.
+        overdue: true,
       });
     }
   }

@@ -1,13 +1,30 @@
-import type { ApprovalDecision, Project, TechPackListItem, TechPackVersion, UserRole } from '@kyvera/shared-types'
+import type {
+  ApprovalDecision,
+  Project,
+  ProtoRequest,
+  ProtoWork,
+  TechPackListItem,
+  TechPackVersion,
+  UserRole,
+} from '@kyvera/shared-types'
 import { describe, expect, it } from 'vitest'
 import {
+  canAssignManufacturer,
+  canAssignMerchandiser,
+  canBeRemovedFromProject,
+  canCompleteProtoWork,
   canConfirm,
+  canConfirmProtoRequest,
   canCreateProject,
   canCreateTechPack,
   canDecide,
+  canManageManufacturers,
   canManageMembers,
+  canPostProtoWorkUpdate,
+  canReconfirmDeliveryDate,
   canRemark,
   canSeeTechPacksSection,
+  canUploadPo,
   canUploadVersion,
 } from './sopPermissions'
 
@@ -218,6 +235,19 @@ describe('canManageMembers', () => {
   })
 })
 
+describe('canBeRemovedFromProject', () => {
+  it.each(['ADMIN', 'PMO', 'MANAGEMENT'] as UserRole[])(
+    'forbids removing a %s member - see-all roles are unaffected by membership (B4)',
+    (role) => {
+      expect(canBeRemovedFromProject(role)).toBe(false)
+    },
+  )
+
+  it.each(ALL_ROLES.filter((role) => !['ADMIN', 'PMO', 'MANAGEMENT'].includes(role)))('allows removing %s', (role) => {
+    expect(canBeRemovedFromProject(role)).toBe(true)
+  })
+})
+
 describe('canSeeTechPacksSection', () => {
   it.each(ALL_ROLES.filter((role) => role !== 'FINANCE' && role !== 'MERCHANDISER'))('allows %s', (role) => {
     expect(canSeeTechPacksSection(role)).toBe(true)
@@ -225,5 +255,214 @@ describe('canSeeTechPacksSection', () => {
 
   it.each(['FINANCE', 'MERCHANDISER'] as UserRole[])('forbids %s - they never browse Tech Packs (ADR 0013)', (role) => {
     expect(canSeeTechPacksSection(role)).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Slice B (ADR 0015): Manufacturer master, Proto Request Stage 4, Proto
+// Work Stage 5.
+// ---------------------------------------------------------------------------
+
+function protoRequestStage4(
+  overrides: Partial<{ manufacturerId: string | null; hasPo: boolean; confirmedAt: string | null }> = {},
+) {
+  const { hasPo = false, ...rest } = overrides
+  return {
+    manufacturerId: null,
+    confirmedAt: null,
+    ...rest,
+    poAttachment: hasPo ? ({ id: 'a1' } as unknown as ProtoRequest['poAttachment']) : null,
+  }
+}
+
+describe('canManageManufacturers', () => {
+  it.each(['PMO', 'ADMIN'] as UserRole[])('allows %s', (role) => {
+    expect(canManageManufacturers(role)).toBe(true)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'PMO' && role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canManageManufacturers(role)).toBe(false)
+  })
+})
+
+describe('canAssignManufacturer', () => {
+  it.each(['PMO', 'ADMIN'] as UserRole[])('allows %s before confirmation', (role) => {
+    expect(canAssignManufacturer(role, protoRequestStage4())).toBe(true)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'PMO' && role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canAssignManufacturer(role, protoRequestStage4())).toBe(false)
+  })
+
+  it('allows reassignment even once a manufacturer is already set', () => {
+    expect(canAssignManufacturer('PMO', protoRequestStage4({ manufacturerId: 'm1' }))).toBe(true)
+  })
+
+  it('forbids it once confirmed', () => {
+    expect(canAssignManufacturer('PMO', protoRequestStage4({ confirmedAt: '2026-11-08T00:00:00.000Z' }))).toBe(false)
+  })
+})
+
+describe('canUploadPo', () => {
+  it.each(['FINANCE', 'ADMIN'] as UserRole[])('allows %s once a manufacturer is assigned and no PO exists', (role) => {
+    expect(canUploadPo(role, protoRequestStage4({ manufacturerId: 'm1' }))).toBe(true)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'FINANCE' && role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canUploadPo(role, protoRequestStage4({ manufacturerId: 'm1' }))).toBe(false)
+  })
+
+  it('forbids it before a manufacturer is assigned', () => {
+    expect(canUploadPo('FINANCE', protoRequestStage4())).toBe(false)
+  })
+
+  it('forbids it once a PO already exists', () => {
+    expect(
+      canUploadPo('FINANCE', protoRequestStage4({ manufacturerId: 'm1', hasPo: true })),
+    ).toBe(false)
+  })
+
+  it('forbids it once confirmed', () => {
+    expect(
+      canUploadPo(
+        'FINANCE',
+        protoRequestStage4({ manufacturerId: 'm1', confirmedAt: '2026-11-08T00:00:00.000Z' }),
+      ),
+    ).toBe(false)
+  })
+})
+
+describe('canConfirmProtoRequest', () => {
+  const ready = protoRequestStage4({ manufacturerId: 'm1', hasPo: true })
+
+  it.each(['PMO', 'ADMIN'] as UserRole[])('allows %s once a manufacturer and PO are both set', (role) => {
+    expect(canConfirmProtoRequest(role, ready)).toBe(true)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'PMO' && role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canConfirmProtoRequest(role, ready)).toBe(false)
+  })
+
+  it('forbids it without a manufacturer', () => {
+    expect(canConfirmProtoRequest('PMO', protoRequestStage4({ hasPo: true }))).toBe(false)
+  })
+
+  it('forbids it without a PO', () => {
+    expect(canConfirmProtoRequest('PMO', protoRequestStage4({ manufacturerId: 'm1' }))).toBe(false)
+  })
+
+  it('forbids it once already confirmed', () => {
+    expect(canConfirmProtoRequest('PMO', { ...ready, confirmedAt: '2026-11-08T00:00:00.000Z' })).toBe(false)
+  })
+})
+
+function protoWork(overrides: Partial<Pick<ProtoWork, 'status' | 'assignedMerchandiserId'>> = {}) {
+  return { status: 'QUEUED' as const, assignedMerchandiserId: null, ...overrides }
+}
+
+describe('canAssignMerchandiser', () => {
+  it.each(['PMO', 'ADMIN'] as UserRole[])('allows %s while queued or assigned', (role) => {
+    expect(canAssignMerchandiser(role, protoWork())).toBe(true)
+    expect(canAssignMerchandiser(role, protoWork({ status: 'ASSIGNED' }))).toBe(true)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'PMO' && role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canAssignMerchandiser(role, protoWork())).toBe(false)
+  })
+
+  it('forbids it once completed', () => {
+    expect(canAssignMerchandiser('PMO', protoWork({ status: 'COMPLETED' }))).toBe(false)
+  })
+})
+
+describe('canReconfirmDeliveryDate', () => {
+  it('allows the assigned Merchandiser', () => {
+    const assigned = protoWork({ status: 'ASSIGNED', assignedMerchandiserId: 'u-merch' })
+    expect(canReconfirmDeliveryDate('MERCHANDISER', 'u-merch', assigned)).toBe(true)
+  })
+
+  it('forbids a different Merchandiser who is only a Project member (ADR 0015 point 7)', () => {
+    const assigned = protoWork({ status: 'ASSIGNED', assignedMerchandiserId: 'u-merch' })
+    expect(canReconfirmDeliveryDate('MERCHANDISER', 'u-other-merch', assigned)).toBe(false)
+  })
+
+  it('forbids ADMIN too - no carve-in on this gate (revised 2026-11-10)', () => {
+    const assigned = protoWork({ status: 'ASSIGNED', assignedMerchandiserId: 'u-merch' })
+    expect(canReconfirmDeliveryDate('ADMIN', 'u-admin', assigned)).toBe(false)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'MERCHANDISER'))('forbids %s', (role) => {
+    const assigned = protoWork({ status: 'ASSIGNED', assignedMerchandiserId: 'u-merch' })
+    expect(canReconfirmDeliveryDate(role, 'u-merch', assigned)).toBe(false)
+  })
+
+  it('forbids the assignee once completed', () => {
+    const completed = protoWork({ status: 'COMPLETED', assignedMerchandiserId: 'u-merch' })
+    expect(canReconfirmDeliveryDate('MERCHANDISER', 'u-merch', completed)).toBe(false)
+  })
+
+  it('forbids a Merchandiser while nobody is assigned yet', () => {
+    expect(canReconfirmDeliveryDate('MERCHANDISER', 'u-merch', protoWork())).toBe(false)
+  })
+})
+
+describe('canPostProtoWorkUpdate', () => {
+  const assigned = protoWork({ status: 'ASSIGNED', assignedMerchandiserId: 'u-merch' })
+
+  it.each(['PMO', 'ENGINEERING'] as UserRole[])('allows %s with no ownership restriction', (role) => {
+    expect(canPostProtoWorkUpdate(role, 'someone-else', assigned)).toBe(true)
+  })
+
+  it('allows the assigned Merchandiser', () => {
+    expect(canPostProtoWorkUpdate('MERCHANDISER', 'u-merch', assigned)).toBe(true)
+  })
+
+  it('forbids a different Merchandiser who is only a Project member', () => {
+    expect(canPostProtoWorkUpdate('MERCHANDISER', 'u-other-merch', assigned)).toBe(false)
+  })
+
+  it('forbids ADMIN - no carve-in on this gate either (revised 2026-11-10)', () => {
+    expect(canPostProtoWorkUpdate('ADMIN', 'u-admin', assigned)).toBe(false)
+  })
+
+  it.each(ALL_ROLES.filter((role) => !['PMO', 'ENGINEERING', 'MERCHANDISER'].includes(role)))(
+    'forbids %s',
+    (role) => {
+      expect(canPostProtoWorkUpdate(role, 'u-merch', assigned)).toBe(false)
+    },
+  )
+
+  it('forbids everyone once completed, including PMO/ENGINEERING', () => {
+    const completed = protoWork({ status: 'COMPLETED', assignedMerchandiserId: 'u-merch' })
+    expect(canPostProtoWorkUpdate('PMO', 'u-pmo', completed)).toBe(false)
+    expect(canPostProtoWorkUpdate('MERCHANDISER', 'u-merch', completed)).toBe(false)
+  })
+})
+
+describe('canCompleteProtoWork', () => {
+  it('allows the assigned Merchandiser once assigned', () => {
+    const assigned = protoWork({ status: 'ASSIGNED', assignedMerchandiserId: 'u-merch' })
+    expect(canCompleteProtoWork('MERCHANDISER', 'u-merch', assigned)).toBe(true)
+  })
+
+  it('forbids ADMIN even once assigned - no carve-in on this gate (revised 2026-11-10)', () => {
+    const assigned = protoWork({ status: 'ASSIGNED', assignedMerchandiserId: 'u-merch' })
+    expect(canCompleteProtoWork('ADMIN', 'u-admin', assigned)).toBe(false)
+  })
+
+  it('forbids a different Merchandiser who is only a Project member', () => {
+    const assigned = protoWork({ status: 'ASSIGNED', assignedMerchandiserId: 'u-merch' })
+    expect(canCompleteProtoWork('MERCHANDISER', 'u-other-merch', assigned)).toBe(false)
+  })
+
+  it('forbids it while still queued (nobody assigned yet) - a 409, not a 403, server-side', () => {
+    expect(canCompleteProtoWork('MERCHANDISER', 'u-merch', protoWork({ assignedMerchandiserId: 'u-merch' }))).toBe(
+      false,
+    )
+  })
+
+  it('forbids it once already completed', () => {
+    const completed = protoWork({ status: 'COMPLETED', assignedMerchandiserId: 'u-merch' })
+    expect(canCompleteProtoWork('MERCHANDISER', 'u-merch', completed)).toBe(false)
   })
 })

@@ -203,11 +203,18 @@ reporting a bad password.
 | Route | View |
 |---|---|
 | `/login` | Log in. |
-| `/` and `/projects` | Project list, with a form to create one (PMO/ADMIN). |
-| `/projects/:id` | Project detail: its Tech Packs (with the voided/superseded chain) and Proto Requests, a form to create a Tech Pack (PRODUCT_DESIGNER/ADMIN). |
+| `/` | My tasks (ADR 0014) - every role's home page. |
+| `/projects` | Project list, with a form to create one (PMO/ADMIN). |
+| `/projects/:id` | Project detail: its Tech Packs (with the voided/superseded chain) and Proto Requests, a form to create a Tech Pack (PRODUCT_DESIGNER/ADMIN), its Team (ADR 0013). |
 | `/tech-packs/:id` | Tech Pack detail: every version's attachments, remark thread, confirmation and approval, with the upload/remark/confirm/decide actions each role can take. |
 | `/proto-requests` | Proto Request list. |
-| `/proto-requests/:id` | Proto Request detail. |
+| `/proto-requests/:id` | Proto Request detail, plus the Stage 4 panel (ADR 0015): assign/reassign the manufacturer, upload the PO, confirm - each shown only to the role that can act on it, with who/when status for everyone who can see the page. |
+| `/manufacturers` | Manufacturer master data: list, create, edit, deactivate/reactivate (PMO/ADMIN only - 404 for anyone else, same as `/users`). |
+| `/proto-work` | The Work Queue (ADR 0015): tabbed by status (Queued / In progress / Completed), a "Mine" filter for Merchandiser, an inline assign/reassign control (with each candidate's active-workload count) for PMO/ADMIN. |
+| `/proto-work/:id` | Proto Work detail: status, manufacturer, agreed vs. current delivery date, delivery-confirmation history, the updates thread. Reconfirm/post/complete are each restricted to the specifically assigned Merchandiser (ADR 0015 point 7) - everyone else who can see the Project sees this page read-only. |
+| `/notifications` | Paged notification history, with "Mark all as read" (ADR 0014). |
+| `/users` | User management (ADMIN only - 404 for anyone else). |
+| `/account` | Change your own password. |
 
 ## Local setup
 

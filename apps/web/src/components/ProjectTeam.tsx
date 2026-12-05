@@ -3,6 +3,7 @@ import type { ProjectMember, UserSummary } from '@kyvera/shared-types'
 import { ApiError } from '../api/client'
 import { addProjectMember, fetchMembershipCandidates, fetchProjectMembers, removeProjectMember } from '../api/projects'
 import { useAsyncWithReload } from '../hooks/useAsync'
+import { canBeRemovedFromProject } from '../lib/sopPermissions'
 import { AsyncView } from './AsyncView'
 
 interface ProjectTeamProps {
@@ -73,7 +74,7 @@ function MemberRow({
   return (
     <li>
       {member.user.name} <span className="muted">({member.user.role.toLowerCase()})</span>
-      {canManage && (
+      {canManage && canBeRemovedFromProject(member.user.role) && (
         <>
           {' '}
           <button type="button" disabled={busy} onClick={handleRemove}>

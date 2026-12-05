@@ -22,5 +22,16 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
+    // Same fix as apps/api/vitest.config.ts, for an analogous reason: running
+    // 15 files' worth of jsdom environments in parallel worker threads puts
+    // real, variable CPU contention on this machine, which showed up as a
+    // genuine intermittent failure in auth.test.tsx's token-refresh flow
+    // (reproducible only under full-suite load, never in isolation, and only
+    // about 1 in 9 full runs) - not a logic bug in that test, but timing
+    // sensitivity in AuthProvider's async refresh/retry chain that only
+    // surfaces when the event loop is slowed down by unrelated parallel work.
+    // Running files sequentially removes the contention instead of chasing
+    // the exact interleaving that triggers it.
+    fileParallelism: false,
   },
 })

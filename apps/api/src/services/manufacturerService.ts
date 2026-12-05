@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import * as manufacturerRepository from "../repositories/manufacturerRepository";
-import { ConflictError, NotFoundError, ValidationError } from "./errors";
+import { NotFoundError, ValidationError } from "./errors";
 
 /**
  * ADR 0015: Manufacturer master data (ADR 0006 point 7) - not a `users` row,
@@ -78,11 +78,17 @@ export async function reactivateManufacturer(id: string) {
 
 // Used by protoRequestService.assignManufacturer - a deactivated
 // Manufacturer can't be newly assigned, same reasoning as a deactivated
-// User being unaddable to a Project (ADR 0013).
+// User being unaddable to a Project (ADR 0013). ValidationError (400), not
+// ConflictError (409, revised 2026-11-10) - this is a bad input (a caller
+// referencing an inactive id), the same classification
+// `protoWorkService.assignMerchandiser` already uses for assigning an
+// inactive *User* to a Proto Work ("Only an active user can be assigned");
+// the two should read the same way rather than drift on a judgment call
+// nobody meant to make differently.
 export async function requireActiveManufacturer(id: string) {
   const manufacturer = await requireManufacturer(id);
   if (!manufacturer.isActive) {
-    throw new ConflictError(`Manufacturer ${manufacturer.name} is deactivated`);
+    throw new ValidationError(`Manufacturer ${manufacturer.name} is deactivated`);
   }
   return manufacturer;
 }

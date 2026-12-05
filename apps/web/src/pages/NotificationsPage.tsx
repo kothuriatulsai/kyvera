@@ -6,6 +6,7 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
 } from '../api/notifications'
+import { myCountsRefreshed } from '../lib/activityEvents'
 
 type State =
   | { status: 'loading' }
@@ -18,20 +19,52 @@ function messageOf(err: unknown): string {
 
 /** ADR 0014: the full notification history, newest first, behind the bell.
  * Clicking one marks it read and navigates to where it points; "Mark all
- * as read" clears every unread one for this viewer only. */
+ * as read" clears every unread one for this viewer only.
+ *
+ * B3: reloads whenever the nav badge's own count refreshes
+ * (`myCountsRefreshed`, which only fires when there's something worth
+ * reloading for - see useBackgroundCounts.ts) - the same "don't go stale
+ * while sitting on the page" fix as My Tasks and the bell's own dropdown.
+ * Unlike the initial load, this background reload merges the refetched
+ * first page into whatever's already on screen (updating known items in
+ * place, prepending any brand new ones) rather than replacing the list
+ * wholesale - so it doesn't collapse pagination back to page 1 or jump the
+ * reader's scroll position out from under them, and a failure here is
+ * swallowed rather than surfaced, since it's a quiet background refresh,
+ * not the page's primary load. */
 export function NotificationsPage() {
   const [state, setState] = useState<State>({ status: 'loading' })
   const [loadingMore, setLoadingMore] = useState(false)
   const navigate = useNavigate()
 
-  // Initial state is already 'loading' - no need to set it again here, just
-  // to resolve it once the first page arrives.
-  useEffect(() => {
+  function load() {
     fetchMyNotifications().then(
       (page) => setState({ status: 'success', items: page.items, nextCursor: page.nextCursor }),
       (err: unknown) => setState({ status: 'error', message: messageOf(err) }),
     )
-  }, [])
+  }
+
+  function reloadQuietly() {
+    fetchMyNotifications()
+      .then((page) => {
+        setState((prev) => {
+          if (prev.status !== 'success') return prev
+          const fresh = new Map(page.items.map((n) => [n.id, n]))
+          const merged = prev.items.map((n) => fresh.get(n.id) ?? n)
+          const newOnes = page.items.filter((n) => !prev.items.some((p) => p.id === n.id))
+          return { ...prev, items: [...newOnes, ...merged] }
+        })
+      })
+      .catch(() => {
+        // Quiet background refresh - a failure here isn't worth surfacing
+        // over whatever's already successfully on screen.
+      })
+  }
+
+  // Initial state is already 'loading' - no need to set it again here, just
+  // to resolve it once the first page arrives.
+  useEffect(load, [])
+  useEffect(() => myCountsRefreshed.on(reloadQuietly), [])
 
   async function loadMore() {
     if (state.status !== 'success' || state.nextCursor === null) return

@@ -93,7 +93,9 @@ export function complete(id: string, completedById: string, db: Db = prisma) {
 export function findManyQueued(db: Db = prisma) {
   return db.protoWork.findMany({
     where: { status: "QUEUED" },
-    select: { id: true, code: true, projectId: true, project: { select: { code: true } } },
+    // U3: ASSIGN_MERCHANDISER's own timestamp - when this Proto Work was
+    // released to the Work Queue.
+    select: { id: true, code: true, projectId: true, createdAt: true, project: { select: { code: true } } },
   });
 }
 

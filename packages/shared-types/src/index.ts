@@ -525,6 +525,45 @@ export function isAllowedAttachmentExtension(originalName: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// U4 (ADR 0015 addendum): "today"/"tomorrow" for the delivery-date fields
+// (Stage 4's agreed delivery date, Stage 5's reconfirmation) is evaluated in
+// the business's own timezone, not the server's UTC clock or the browser's
+// local zone - shared the same way as the attachment policy above, one
+// definition read by both sides rather than two that could drift.
+//
+// The API's `BUSINESS_TIMEZONE` env var can still override this default for
+// that side (`apps/api/src/config.ts`'s `getBusinessTimezone`) - the web app
+// always validates against this literal constant, since it has no
+// config-fetch mechanism to learn about that override. No other client
+// config is fetched that way either, and overriding this specific value in
+// practice isn't expected - see the ADR for the full reasoning.
+// ---------------------------------------------------------------------------
+
+// NiTISI operates in the UK - this observes the GMT/BST switch itself, so
+// no separate DST handling is needed anywhere this is used.
+export const BUSINESS_TIMEZONE = "Europe/London";
+
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function dateFormatterFor(timeZone: string): Intl.DateTimeFormat {
+  let formatter = dateFormatterCache.get(timeZone);
+  if (!formatter) {
+    // en-CA formats as YYYY-MM-DD directly - no string surgery needed, and
+    // the result sorts/compares correctly as a plain string.
+    formatter = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+    dateFormatterCache.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
+/** `YYYY-MM-DD` for `instant` (default: now) as read on a calendar in
+ * `timeZone`. Throws `RangeError` if `timeZone` isn't a recognized IANA
+ * identifier. */
+export function calendarDateIn(timeZone: string, instant: Date = new Date()): string {
+  return dateFormatterFor(timeZone).format(instant);
+}
+
+// ---------------------------------------------------------------------------
 // "My tasks" + notifications (ADR 0014). Tasks are computed on every request,
 // never stored - every query behind them is scoped through services/
 // visibility.ts, so a task can never point at something its viewer isn't
@@ -544,6 +583,17 @@ export const TASK_TYPES = [
   "CONFIRM_PROTO_REQUEST",
   "ASSIGN_MERCHANDISER",
   "RECONFIRM_DELIVERY_DATE",
+  // B1 (bug, Slice B hardening): a PRODUCT_DESIGNER's own "no active Tech
+  // Pack yet" task for a Project they're a member of - distinct from
+  // UPLOAD_FIRST_VERSION, which only fires once a (possibly zero-version)
+  // TechPack row already exists.
+  "CREATE_TECH_PACK",
+  // PMO's own "this Project has nobody to do design work" task - a
+  // Project can have an active Tech Pack already and still need this (its
+  // only designer was removed/deactivated since), so it's independent of
+  // CREATE_TECH_PACK/WAITING_FOR_DESIGN, which are both about Tech Pack
+  // state, not membership.
+  "ADD_PRODUCT_DESIGNER",
 ] as const;
 export type TaskType = (typeof TASK_TYPES)[number];
 
@@ -564,6 +614,19 @@ export interface Task {
   protoRequestCode?: string;
   protoWorkId?: string;
   protoWorkCode?: string;
+  /** U3: when the event that created this task happened - e.g. a Tech
+   * Pack's own creation, a remark's timestamp, a version confirmation's
+   * timestamp - whichever `taskService`'s per-type logic actually used to
+   * decide the task exists. ISO 8601 (UTC); every task uses the same
+   * format, so comparing the strings directly sorts correctly. Drives
+   * `MyTasksPage`'s "newest first" ordering. */
+  occurredAt: string;
+  /** U3: true only for `RECONFIRM_DELIVERY_DATE` - the one task type the
+   * SOP describes as prompted at a deadline (step 22); the task existing
+   * at all already means the reconfirmation interval has passed. Decided
+   * server-side so `MyTasksPage` doesn't have to duplicate that rule to
+   * pin overdue tasks first. */
+  overdue: boolean;
 }
 
 export const NOTIFICATION_TYPES = [

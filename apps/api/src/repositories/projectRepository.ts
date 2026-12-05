@@ -40,7 +40,39 @@ export function findCodeAndName(id: string, db: Db = prisma) {
 export function findManyWithoutTechPacks(db: Db = prisma) {
   return db.project.findMany({
     where: { techPacks: { none: {} } },
-    select: { id: true, code: true, name: true },
+    select: { id: true, code: true, name: true, createdAt: true },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
+// PMO's "Add a Product Designer" task - every Project (PMO is see-all, same
+// as findManyWithoutTechPacks above) with no active PRODUCT_DESIGNER
+// member. Independent of Tech Pack state on purpose: a Project can already
+// have an active Tech Pack and still need this, if its only designer was
+// removed or deactivated since.
+export function findManyWithoutActiveDesigner(db: Db = prisma) {
+  return db.project.findMany({
+    where: { members: { none: { user: { role: "PRODUCT_DESIGNER", isActive: true } } } },
+    select: { id: true, code: true, name: true, createdAt: true },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
+// B1 (bug): PRODUCT_DESIGNER's own "no active Tech Pack yet" task, scoped
+// to Projects they're a member of (`projectIds`, from `visibleProjectIds` -
+// null for a see-all actor, though no see-all role currently calls this).
+// "Active" means not voided, not "zero TechPack rows ever" like PMO's
+// version above: a Management rejection always creates a live successor
+// TechPack in the same transaction it voids the old one (ADR 0006/0009),
+// and that successor already gets its own UPLOAD_FIRST_VERSION task once
+// it exists - this must not also fire for a Project mid-revision.
+export function findManyWithoutActiveTechPack(projectIds: string[] | null, db: Db = prisma) {
+  return db.project.findMany({
+    where: {
+      techPacks: { none: { voidedAt: null } },
+      ...(projectIds !== null ? { id: { in: projectIds } } : {}),
+    },
+    select: { id: true, code: true, name: true, createdAt: true },
     orderBy: { createdAt: "desc" },
   });
 }

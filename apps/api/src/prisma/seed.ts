@@ -18,6 +18,11 @@ const users = [
   { email: "engineering@kyvera.dev", name: "Emre Engineering", role: "ENGINEERING" as const },
   { email: "management@kyvera.dev", name: "Mira Management", role: "MANAGEMENT" as const },
   { email: "merchandiser@kyvera.dev", name: "Milo Merchandiser", role: "MERCHANDISER" as const },
+  // A second Merchandiser, for the Playwright smoke test's Stage 4->5 path
+  // (unlike designer2@ above, this one IS added as a Project member there) -
+  // proves ADR 0015 point 7's ownership restriction: a Project member who
+  // isn't the specific assignee can see a Proto Work but not act on it.
+  { email: "merchandiser2@kyvera.dev", name: "Milo Merchandiser Two", role: "MERCHANDISER" as const },
 ];
 
 async function main() {

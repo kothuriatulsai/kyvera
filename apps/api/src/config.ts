@@ -1,3 +1,5 @@
+import { BUSINESS_TIMEZONE } from "@kyvera/shared-types";
+
 const MIN_JWT_SECRET_LENGTH = 32;
 // ADR 0012: short-lived by design now that a refresh token can silently
 // mint a new one - the old 1-hour default assumed there was no refresh flow.
@@ -111,6 +113,25 @@ export function assertAuthConfig(): void {
   getAbsoluteSessionTtlSeconds();
 }
 
+/**
+ * U4 (ADR 0015 addendum): the timezone "today"/"tomorrow" is evaluated in
+ * for every delivery-date past-date rejection in the SOP domain - not this
+ * process's own UTC clock. Defaults to the same `BUSINESS_TIMEZONE` constant
+ * the web app validates against (`@kyvera/shared-types`); overridable here
+ * for ops flexibility, but the web app has no way to learn about an
+ * override, so changing this in practice isn't expected - see the ADR.
+ */
+export function getBusinessTimezone(): string {
+  const raw = process.env.BUSINESS_TIMEZONE;
+  const timeZone = raw === undefined || raw.trim() === "" ? BUSINESS_TIMEZONE : raw;
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone });
+  } catch {
+    throw new Error(`BUSINESS_TIMEZONE is not a recognized IANA timezone: ${timeZone}`);
+  }
+  return timeZone;
+}
+
 const DEFAULT_UPLOADS_DIR = "uploads";
 
 /**
@@ -121,4 +142,24 @@ const DEFAULT_UPLOADS_DIR = "uploads";
 export function getUploadsDir(): string {
   const raw = process.env.UPLOADS_DIR;
   return raw === undefined || raw.trim() === "" ? DEFAULT_UPLOADS_DIR : raw;
+}
+
+const DEFAULT_DELIVERY_RECONFIRMATION_INTERVAL_DAYS = 7;
+
+/**
+ * ADR 0015: how often "My tasks" prompts the assigned Merchandiser to
+ * reconfirm a Proto Work's delivery date (step 22) - the SOP only says
+ * "regular intervals", so this stayed a judgment call even after moving
+ * here from a bare constant in `taskService.ts`; making it env-configurable
+ * doesn't make it any less one, just easier to revisit without a deploy.
+ */
+export function getDeliveryReconfirmationIntervalDays(): number {
+  const raw = process.env.DELIVERY_RECONFIRMATION_INTERVAL_DAYS;
+  if (raw === undefined || raw === "") return DEFAULT_DELIVERY_RECONFIRMATION_INTERVAL_DAYS;
+
+  const days = Number(raw);
+  if (!Number.isInteger(days) || days <= 0) {
+    throw new Error("DELIVERY_RECONFIRMATION_INTERVAL_DAYS must be a positive integer");
+  }
+  return days;
 }
