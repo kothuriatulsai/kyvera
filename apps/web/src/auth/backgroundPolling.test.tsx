@@ -1,8 +1,22 @@
+import type { Task } from '@kyvera/shared-types'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { adminUser } from '../test/fixtures'
 import { route, stubApi, type MockRoute } from '../test/mockApi'
 import { renderApp } from '../test/renderApp'
+import { myCountsRefreshed } from '../lib/activityEvents'
+
+const SOME_TASK: Task = {
+  type: 'UPLOAD_FIRST_VERSION',
+  message: 'Upload v1 for TP-000002.',
+  link: '/tech-packs/tp-2',
+  projectId: 'pr-1',
+  projectCode: 'PRJ-000001',
+  techPackId: 'tp-2',
+  techPackCode: 'TP-000002',
+  occurredAt: '2026-10-10T00:00:00.000Z',
+  overdue: false,
+}
 
 /**
  * ADR 0014: the nav badge / notification bell's 60s background poll must be
@@ -82,6 +96,66 @@ describe('background task/notification polling vs. the idle timeout (ADR 0012 x 
     expect(screen.queryByText(/session expired/i)).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Log in' })).toBeNull()
     expect(screen.getByRole('heading', { name: 'My tasks' })).toBeTruthy()
+  })
+
+  // B2/B3 regression guard: `useBackgroundCounts` must only broadcast
+  // `myCountsRefreshed` (which drives My Tasks/the bell/the notifications
+  // page reloading in step with it) once a tick actually got something
+  // back *and* that something is worth reloading for. A fix that
+  // re-broadcasts unconditionally on every tick - the bug this test would
+  // have caught - launders a silent poll's 401 into those pages' *real*,
+  // non-silent reload path, which does react to a 401; a fix that ignores
+  // "nothing changed" would instead make every open list quietly re-fetch
+  // and reset its own scroll/pagination every 60s for no visible reason.
+  it('a 401 poll tick never broadcasts myCountsRefreshed; an unchanged tick doesn\'t either; a changed one does', async () => {
+    let tokenExpired = false
+    let taskCount = 0
+    stubApi([
+      loginRoute,
+      {
+        method: 'GET',
+        path: '/me/tasks',
+        respond: () =>
+          tokenExpired
+            ? { status: 401, body: { error: 'Token has expired' } }
+            : { body: Array.from({ length: taskCount }, () => SOME_TASK) },
+      },
+      {
+        method: 'GET',
+        path: '/me/notifications/unread-count',
+        respond: () =>
+          tokenExpired ? { status: 401, body: { error: 'Token has expired' } } : { body: { count: 0 } },
+      },
+    ])
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderApp('/login')
+    await screen.findByRole('heading', { name: 'Log in' })
+    logIn()
+    await screen.findByRole('heading', { name: 'My tasks' })
+    await screen.findByText('No tasks right now.')
+
+    let emits = 0
+    const unsubscribe = myCountsRefreshed.on(() => {
+      emits += 1
+    })
+
+    tokenExpired = true
+    // Several poll ticks' worth of time, every one of them a 401.
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(emits).toBe(0)
+
+    tokenExpired = false
+    // Healthy again, but the count is exactly what it was before the 401
+    // streak (0) - nothing actually changed, so this tick must stay quiet.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(emits).toBe(0)
+
+    // Now the count genuinely changes - this tick must broadcast.
+    taskCount = 1
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(emits).toBe(1)
+
+    unsubscribe()
   })
 
   it('still shows the idle warning on schedule, and "Stay signed in" still works, with the poll ticking the whole time', async () => {

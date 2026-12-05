@@ -3,6 +3,11 @@ import { vi } from 'vitest'
 export interface MockRequest {
   method: string
   path: string
+  /** The query string, including its leading `?` (empty string if there was
+   * none) - routes match on `path` alone, so a custom `respond` function
+   * reads this to answer differently per query (e.g. `?status=QUEUED` vs
+   * `?status=ASSIGNED` on the same path). */
+  query: string
   /** The Authorization header the request carried, or null if it sent none. */
   authorization: string | null
   body: unknown
@@ -61,6 +66,7 @@ export function stubApi(routes: MockRoute[]) {
     const request: MockRequest = {
       method: init?.method ?? 'GET',
       path: url.pathname,
+      query: url.search,
       authorization: headers.get('Authorization'),
       body:
         typeof init?.body === 'string'

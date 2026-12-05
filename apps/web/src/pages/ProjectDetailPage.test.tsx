@@ -5,6 +5,7 @@ import {
   ALL_SESSIONS,
   adminSession,
   pmoSession,
+  pmoUser,
   productDesignerSession,
   productDesignerUser,
 } from '../test/fixtures'
@@ -255,8 +256,12 @@ describe('Create tech pack form', () => {
     expect(screen.getByRole('heading', { name: 'Create tech pack' })).toBeTruthy()
   })
 
+  // Fixed lastModified: mergeFileSelections (U1) de-dupes on
+  // name+size+lastModified, and leaving it to the File constructor's own
+  // Date.now() default would make "the same file picked twice" tests flaky
+  // if a millisecond boundary falls between the two fileOf() calls.
   function fileOf(name: string, sizeBytes: number, type = 'application/pdf'): File {
-    return new File([new Uint8Array(sizeBytes)], name, { type })
+    return new File([new Uint8Array(sizeBytes)], name, { type, lastModified: 1_700_000_000_000 })
   }
 
   it('rejects a disallowed file type before sending anything', async () => {
@@ -290,6 +295,64 @@ describe('Create tech pack form', () => {
     await screen.findByText('No tech packs yet.')
 
     expect((screen.getByRole('button', { name: 'Create tech pack' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  // U1: picking files a second time must add to the selection, not replace
+  // it - the native behavior of <input type="file" multiple>.
+  it('U1: a second file pick adds to the selection instead of replacing it', async () => {
+    stubDetail()
+    renderApp(PROJECT, { session: productDesignerSession })
+    await screen.findByText('No tech packs yet.')
+
+    const input = screen.getByLabelText('Files') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [fileOf('spec.pdf', 1024)] } })
+    fireEvent.change(input, { target: { files: [fileOf('drawing.pdf', 2048)] } })
+
+    expect(screen.getByText('spec.pdf')).toBeTruthy()
+    expect(screen.getByText('drawing.pdf')).toBeTruthy()
+  })
+
+  it('U1: picking the same file (name and size) again is ignored, not added as a duplicate', async () => {
+    stubDetail()
+    renderApp(PROJECT, { session: productDesignerSession })
+    await screen.findByText('No tech packs yet.')
+
+    const input = screen.getByLabelText('Files') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [fileOf('spec.pdf', 1024)] } })
+    fireEvent.change(input, { target: { files: [fileOf('spec.pdf', 1024)] } })
+
+    expect(screen.getAllByText('spec.pdf')).toHaveLength(1)
+  })
+
+  it("U1: a second batch with a bad file doesn't discard the already-valid first batch", async () => {
+    stubDetail()
+    renderApp(PROJECT, { session: productDesignerSession })
+    await screen.findByText('No tech packs yet.')
+
+    const input = screen.getByLabelText('Files') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [fileOf('spec.pdf', 1024)] } })
+    fireEvent.change(input, { target: { files: [fileOf('malware.exe', 10)] } })
+
+    expect(screen.getByRole('alert').textContent).toMatch(/not allowed/)
+    expect(screen.getByText('spec.pdf')).toBeTruthy()
+    expect(screen.queryByText('malware.exe')).toBeNull()
+  })
+
+  it('U1: removes an individual file via its ✕ button before submitting', async () => {
+    stubDetail()
+    renderApp(PROJECT, { session: productDesignerSession })
+    await screen.findByText('No tech packs yet.')
+
+    const input = screen.getByLabelText('Files') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [fileOf('spec.pdf', 1024)] } })
+    fireEvent.change(input, { target: { files: [fileOf('drawing.pdf', 2048)] } })
+    expect(screen.getByText('spec.pdf')).toBeTruthy()
+    expect(screen.getByText('drawing.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove spec.pdf' }))
+
+    expect(screen.queryByText('spec.pdf')).toBeNull()
+    expect(screen.getByText('drawing.pdf')).toBeTruthy()
   })
 
   it('uploads the chosen files and trimmed notes as multipart, and navigates to the new tech pack', async () => {
@@ -463,5 +526,27 @@ describe('Team section', () => {
 
     await screen.findByText('No members yet.')
     expect(api.calls.some((c) => c.path === `${PROJECT}/members/${member.userId}/remove`)).toBe(true)
+  })
+
+  // B4 (bug): PMO is a see-all role (ADR 0013) - removing a PMO's
+  // membership row doesn't change what they can see or do, so the button
+  // must not be offered at all, even to a viewer who otherwise canManage.
+  // Stopgap until A1 (ADR 0017) makes PMO project-scoped.
+  it('shows no Remove button for a PMO member, even to a PMO/ADMIN viewer who can manage others', async () => {
+    const pmoMember = { ...member, userId: 'u-pmo2', user: { ...pmoUser, id: 'u-pmo2', name: 'Second PMO' } }
+    stubApi([
+      route('GET', PROJECT, { body: protoProject }),
+      route('GET', /^\/tech-packs$/, { body: [] }),
+      route('GET', /^\/proto-requests$/, { body: [] }),
+      route('GET', `${PROJECT}/members`, { body: [member, pmoMember] }),
+    ])
+    renderApp(PROJECT, { session: pmoSession })
+
+    await screen.findByText('Second PMO')
+    // The PRODUCT_DESIGNER member is still removable by this PMO viewer...
+    expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(1)
+    // ...but the row naming "Second PMO" has no such button next to it.
+    const pmoRow = screen.getByText('Second PMO').closest('li')!
+    expect(within(pmoRow).queryByRole('button', { name: 'Remove' })).toBeNull()
   })
 })

@@ -284,8 +284,12 @@ describe('Upload version control', () => {
     expect(screen.queryByRole('heading', { name: 'Upload version' })).toBeNull()
   })
 
+  // Fixed lastModified: mergeFileSelections (U1) de-dupes on
+  // name+size+lastModified, and leaving it to the File constructor's own
+  // Date.now() default would make "the same file picked twice" tests flaky
+  // if a millisecond boundary falls between the two fileOf() calls.
   function fileOf(name: string, sizeBytes: number, type = 'application/pdf'): File {
-    return new File([new Uint8Array(sizeBytes)], name, { type })
+    return new File([new Uint8Array(sizeBytes)], name, { type, lastModified: 1_700_000_000_000 })
   }
 
   it('rejects a disallowed file before sending anything', async () => {
@@ -297,6 +301,48 @@ describe('Upload version control', () => {
 
     expect(screen.getByRole('alert').textContent).toMatch(/not allowed/)
     expect(api.calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+
+  // U1: picking files a second time must add to the selection, not replace
+  // it - the native behavior of <input type="file" multiple>.
+  it('U1: a second file pick adds to the selection instead of replacing it', async () => {
+    stubTechPack(techPack({ versions: [] }))
+    renderApp(TECH_PACK, { session: productDesignerSession })
+    await screen.findByText('No versions yet.')
+
+    const input = screen.getByLabelText('Files') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [fileOf('spec.pdf', 1024)] } })
+    fireEvent.change(input, { target: { files: [fileOf('drawing.pdf', 2048)] } })
+
+    expect(screen.getByText('spec.pdf')).toBeTruthy()
+    expect(screen.getByText('drawing.pdf')).toBeTruthy()
+  })
+
+  it('U1: picking the same file (name and size) again is ignored, not added as a duplicate', async () => {
+    stubTechPack(techPack({ versions: [] }))
+    renderApp(TECH_PACK, { session: productDesignerSession })
+    await screen.findByText('No versions yet.')
+
+    const input = screen.getByLabelText('Files') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [fileOf('spec.pdf', 1024)] } })
+    fireEvent.change(input, { target: { files: [fileOf('spec.pdf', 1024)] } })
+
+    expect(screen.getAllByText('spec.pdf')).toHaveLength(1)
+  })
+
+  it('U1: removes an individual file via its ✕ button before submitting', async () => {
+    stubTechPack(techPack({ versions: [] }))
+    renderApp(TECH_PACK, { session: productDesignerSession })
+    await screen.findByText('No versions yet.')
+
+    const input = screen.getByLabelText('Files') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [fileOf('spec.pdf', 1024)] } })
+    fireEvent.change(input, { target: { files: [fileOf('drawing.pdf', 2048)] } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove spec.pdf' }))
+
+    expect(screen.queryByText('spec.pdf')).toBeNull()
+    expect(screen.getByText('drawing.pdf')).toBeTruthy()
   })
 
   it('uploads and reloads on success', async () => {
