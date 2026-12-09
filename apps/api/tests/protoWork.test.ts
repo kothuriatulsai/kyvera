@@ -582,6 +582,85 @@ describe("Proto Work ownership - a second MERCHANDISER member is not the assigne
   });
 });
 
+// N7: the SOP's Stage 5 (step 21) names a specific responsible person - the
+// assigned Merchandiser updates the work record. Removing them from the
+// Project's Team while a Proto Work is still theirs to finish would leave
+// it with nobody who can act on it.
+describe("N7: removing a Project member blocked while they're the assigned Merchandiser on an uncompleted Proto Work", () => {
+  it("blocks removal and names the Proto Work", async () => {
+    const { pmo, merchandiserId, project, protoWorkId } = await setUpQueuedProtoWork();
+    expect((await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId })).status).toBe(201);
+    const protoWork = await pmo.get(`/proto-work/${protoWorkId}`);
+
+    const res = await pmo.post(`/projects/${project.id}/members/${merchandiserId}/remove`);
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain(protoWork.body.code);
+    // Still a member - the removal never happened.
+    const membersAfter = await pmo.get(`/projects/${project.id}/members`);
+    expect(membersAfter.body.some((m: { userId: string }) => m.userId === merchandiserId)).toBe(true);
+  });
+
+  it("does not block removing a Merchandiser who isn't the one actually assigned", async () => {
+    const { pmo, merchandiserId, project, protoWorkId } = await setUpQueuedProtoWork();
+    await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId });
+    const { id: otherMerchandiserId } = await createTestUser(app, "MERCHANDISER", "merchandiser2");
+    await addMember(project.id, otherMerchandiserId);
+
+    const res = await pmo.post(`/projects/${project.id}/members/${otherMerchandiserId}/remove`);
+
+    expect(res.status).toBe(204);
+  });
+
+  it("allows removal again once the Proto Work is reassigned to someone else", async () => {
+    const { pmo, merchandiserId, project, protoWorkId } = await setUpQueuedProtoWork();
+    await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId });
+    const { id: otherMerchandiserId } = await createTestUser(app, "MERCHANDISER", "merchandiser2");
+    await addMember(project.id, otherMerchandiserId);
+    expect((await pmo.post(`/projects/${project.id}/members/${merchandiserId}/remove`)).status).toBe(409);
+
+    await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId: otherMerchandiserId });
+    const res = await pmo.post(`/projects/${project.id}/members/${merchandiserId}/remove`);
+
+    expect(res.status).toBe(204);
+  });
+
+  it("allows removal again once the Proto Work is completed", async () => {
+    const { pmo, merchandiser, merchandiserId, project, protoWorkId } = await setUpQueuedProtoWork();
+    await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId });
+    expect((await pmo.post(`/projects/${project.id}/members/${merchandiserId}/remove`)).status).toBe(409);
+
+    expect((await merchandiser.post(`/proto-work/${protoWorkId}/complete`)).status).toBe(201);
+    const res = await pmo.post(`/projects/${project.id}/members/${merchandiserId}/remove`);
+
+    expect(res.status).toBe(204);
+  });
+
+  it("history keeps both the old and new assignment once reassigned", async () => {
+    const { pmo, merchandiserId, project, protoWorkId } = await setUpQueuedProtoWork();
+    await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId });
+    const { id: otherMerchandiserId } = await createTestUser(app, "MERCHANDISER", "merchandiser2");
+    await addMember(project.id, otherMerchandiserId);
+    await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId: otherMerchandiserId });
+
+    await pmo.post(`/projects/${project.id}/members/${merchandiserId}/remove`);
+
+    // The Proto Work now shows the new assignee, but the old one's removal
+    // is itself a tracked history event, not a silent, undiscoverable swap -
+    // same ProjectMemberHistory row every other removal gets (the ADDED
+    // half doesn't appear here because this fixture's membership was set up
+    // via the direct-write test helper, which - unlike the real
+    // POST /projects/:id/members endpoint - doesn't write one).
+    const protoWork = await pmo.get(`/proto-work/${protoWorkId}`);
+    expect(protoWork.body.assignedMerchandiser.id).toBe(otherMerchandiserId);
+    const history = await prisma.projectMemberHistory.findMany({
+      where: { projectId: project.id, userId: merchandiserId },
+      orderBy: { at: "asc" },
+    });
+    expect(history.map((h) => h.action)).toEqual(["REMOVED"]);
+  });
+});
+
 describe("GET /proto-work is not paginated", () => {
   // The web UI's assign-merchandiser picker computes workload counts and a
   // Merchandiser's "Mine" filter by fetching this list and reducing it
