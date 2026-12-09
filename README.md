@@ -279,3 +279,24 @@ dev data is never read or written. It refuses to run at all if
 so a misconfigured env can't truncate the wrong database. No separate setup
 step is needed beyond having Postgres reachable - `npm run test` provisions
 the test database itself.
+
+### Manual smoke testing
+
+Manual testing in the browser must never run against the dev database
+(`kyvera`) - it leaves junk behind (test Projects, manufacturers, throwaway
+users) that then has to be cleaned up by hand. Use a dedicated smoke
+database instead:
+
+```bash
+npm run smoke:db:reset --workspace apps/api   # create/migrate/truncate/reseed kyvera_smoke
+# ... click through the app, pointed at SMOKE_DATABASE_URL ...
+npm run smoke:db:drop --workspace apps/api    # tear it down when you're done
+```
+
+Same safety pattern as `kyvera_test`: the database name must end in
+`_smoke` (`SMOKE_DATABASE_URL`, defaults to `kyvera_smoke`) or both scripts
+refuse to run. Unlike the automated test suite's database, `reset` also
+reseeds - a manual session needs real logins (`pmo@kyvera.dev`, etc.), not
+each test's own per-request `createTestUser`. Point `apps/api/.env`'s
+`DATABASE_URL` at the smoke database (or export it inline) for the
+duration of the session, then switch back for normal dev work.
