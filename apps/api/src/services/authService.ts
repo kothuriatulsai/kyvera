@@ -7,6 +7,10 @@ import { signAccessToken, type Actor, type VerifiedAccessToken } from "./tokenSe
 
 export interface ResolvedActor extends Actor {
   mustChangePassword: boolean;
+  /** The `UserSession` this request's access token was minted for (ADR
+   * 0012's `sid` claim) - kept separate from `Actor` for the same reason
+   * `mustChangePassword` is, per this file's own doc comment below. */
+  sessionId: string;
 }
 
 export interface LoginInput {
@@ -83,7 +87,7 @@ export async function resolveActor(claims: VerifiedAccessToken): Promise<Resolve
     throw new UnauthorizedError("Token is no longer valid — please log in again");
   }
   await sessionService.assertSessionValid(claims.sessionId, claims.id);
-  return { id: user.id, role: user.role, mustChangePassword: user.mustChangePassword };
+  return { id: user.id, role: user.role, mustChangePassword: user.mustChangePassword, sessionId: claims.sessionId };
 }
 
 export async function getCurrentUser(actor: Actor) {
@@ -99,12 +103,18 @@ export async function getCurrentUser(actor: Actor) {
  * Self-service password change (ADR 0011) - the only way to clear
  * `mustChangePassword` once an admin reset sets it. Requires the current
  * password, unlike an admin's reset, since this is the account holder
- * proving they're still them, not an admin acting on their behalf. Revokes
- * every session (ADR 0012), same as an admin reset or deactivation - a
- * password change must end every session logged in under the old one, not
- * just leave them to expire on their own schedule.
+ * proving they're still them, not an admin acting on their behalf.
+ *
+ * N3 (revises ADR 0012 point 9): every *other* session for this user is
+ * still revoked - the security goal (old tokens stop working everywhere
+ * else) holds exactly as before. But the session making *this* request is
+ * reissued fresh tokens instead, so the user isn't logged out by the very
+ * action of securing their account - unlike an admin's reset or
+ * deactivation (acting on someone else's account, with no "current
+ * session" of the target's to preserve), this request already proved it's
+ * really them by presenting a still-valid access token for this session.
  */
-export async function changePassword(actorId: string, currentPassword: string, newPassword: string) {
+export async function changePassword(actorId: string, sessionId: string, currentPassword: string, newPassword: string) {
   const user = await userRepository.findById(actorId);
   if (!user) {
     throw new UnauthorizedError("User no longer exists");
@@ -114,7 +124,18 @@ export async function changePassword(actorId: string, currentPassword: string, n
   }
   assertPasswordPolicy(newPassword);
   const passwordHash = await hashPassword(newPassword);
-  const updated = await userRepository.updatePassword(actorId, passwordHash, false);
-  await sessionService.revokeAllForUser(actorId);
-  return updated;
+  await userRepository.updatePassword(actorId, passwordHash, false);
+  await sessionService.revokeAllForUserExcept(actorId, sessionId);
+  const reissued = await sessionService.reissue(sessionId);
+
+  return {
+    token: reissued.token,
+    tokenType: "Bearer" as const,
+    expiresIn: reissued.accessTokenExpiresIn,
+    idleTimeoutSeconds: reissued.idleTimeoutSeconds,
+    user: reissued.user,
+    // Not part of the JSON response - the controller pulls this out to set
+    // the refresh cookie and must not let it leak into res.json(...).
+    session: reissued,
+  };
 }

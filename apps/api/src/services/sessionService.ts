@@ -183,6 +183,56 @@ export function revokeAllForUser(userId: string) {
   return sessionRepository.revokeAllForUser(userId);
 }
 
+// N3: same security goal as revokeAllForUser (every other session dies),
+// but the session making this very request survives - used by a
+// self-service password change, which proved identity by presenting a
+// still-valid access token for *this* session, unlike an admin reset or
+// deactivation acting on someone else's account.
+export function revokeAllForUserExcept(userId: string, exceptSessionId: string) {
+  return sessionRepository.revokeAllForUserExcept(userId, exceptSessionId);
+}
+
+/**
+ * N3: reissues fresh tokens for an already-authenticated session, so a
+ * password change doesn't log the user back out. Returns the same shape
+ * `rotateSession` does, so the controller can set the refresh cookie and
+ * build the JSON response exactly the way login/refresh already do -
+ * except this never touches `expiresAt` (the session's absolute lifetime
+ * is unchanged by a password change) or presents/validates a client
+ * secret (identity was already proven by the request's access token).
+ */
+export async function reissue(sessionId: string): Promise<RotatedSession> {
+  const session = await sessionRepository.findById(sessionId);
+  if (!session || session.revokedAt) {
+    throw new UnauthorizedError("Session has been revoked");
+  }
+
+  const user = await userRepository.findSafeById(session.userId);
+  if (!user || !user.isActive) {
+    throw new UnauthorizedError("User is deactivated");
+  }
+
+  const newSecret = randomSecret();
+  const rotatedAt = new Date();
+  await sessionRepository.reissue(sessionId, {
+    tokenHash: hashSecret(newSecret),
+    previousTokenHash: session.tokenHash,
+    rotatedAt,
+    lastUsedAt: rotatedAt,
+  });
+
+  const { token, expiresIn } = signAccessToken({ id: user.id, role: user.role }, sessionId);
+  return {
+    sessionId,
+    secret: newSecret,
+    expiresAt: session.expiresAt,
+    token,
+    accessTokenExpiresIn: expiresIn,
+    idleTimeoutSeconds: getIdleTimeoutSeconds(),
+    user,
+  };
+}
+
 /**
  * Revokes the session identified by the presented refresh cookie - but only
  * if the secret is one we recognise (the session's current one, or its

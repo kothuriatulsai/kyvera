@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { getAllowedOrigins } from "../config";
-import { requireActor } from "../middleware/authenticate";
+import { requireActor, requireSessionId } from "../middleware/authenticate";
 import * as authService from "../services/authService";
 import { ForbiddenError } from "../services/errors";
 import * as sessionService from "../services/sessionService";
@@ -68,13 +68,22 @@ export const me = asyncHandler(async (req: Request, res: Response) => {
 
 export const changePassword = asyncHandler(async (req: Request, res: Response) => {
   const actor = requireActor(req);
+  const sessionId = requireSessionId(req);
   const body = req.body as Record<string, unknown>;
-  const user = await authService.changePassword(
+  const result = await authService.changePassword(
     actor.id,
+    sessionId,
     requireString(body, "currentPassword"),
     requireString(body, "newPassword"),
   );
-  res.json(user);
+  setRefreshCookie(res, result.session.sessionId, result.session.secret, result.session.expiresAt);
+  res.json({
+    token: result.token,
+    tokenType: result.tokenType,
+    expiresIn: result.expiresIn,
+    idleTimeoutSeconds: result.idleTimeoutSeconds,
+    user: result.user,
+  });
 });
 
 export const refresh = asyncHandler(async (req: Request, res: Response) => {

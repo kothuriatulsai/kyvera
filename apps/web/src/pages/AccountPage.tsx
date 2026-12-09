@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
-import { changePassword } from '../api/auth'
 import { ApiError } from '../api/client'
 import { useAuth } from '../auth/useAuth'
 
@@ -9,14 +8,21 @@ import { useAuth } from '../auth/useAuth'
  * password form (ADR 0011). The one screen reachable even while
  * `mustChangePassword` is set - see RequireAuth - so it also carries that
  * notice when it applies.
+ *
+ * N3: a successful change keeps this session signed in (every *other*
+ * session for this account is revoked, same security goal as before) -
+ * shows a confirmation instead of bouncing back to the login page, and
+ * continues to My Tasks only when this was the forced first-login change
+ * (an ordinary change from an already-settled Account page just stays put).
  */
 export function AccountPage() {
-  const { session, applyUserUpdate } = useAuth()
+  const { session, changePassword } = useAuth()
   const navigate = useNavigate()
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [success, setSuccess] = useState(false)
 
   if (!session) return null
   const { user } = session
@@ -28,12 +34,14 @@ export function AccountPage() {
 
     setSubmitting(true)
     setError(null)
+    setSuccess(false)
     try {
-      const updated = await changePassword({ currentPassword, newPassword })
-      applyUserUpdate(updated)
+      const wasForcedChange = user.mustChangePassword
+      await changePassword(currentPassword, newPassword)
       setCurrentPassword('')
       setNewPassword('')
-      if (user.mustChangePassword) {
+      setSuccess(true)
+      if (wasForcedChange) {
         navigate('/', { replace: true })
       }
     } catch (err) {
@@ -88,6 +96,7 @@ export function AccountPage() {
             onChange={(e) => setNewPassword(e.target.value)}
           />
         </label>
+        {success && <p className="notice">Password updated.</p>}
         {error && (
           <p role="alert" className="error">
             {error}

@@ -1,10 +1,10 @@
 import type { ChangePasswordRequest, LoginRequest, LoginResponse, UserSummary } from '@kyvera/shared-types'
-import { apiGet, apiPost, apiRequest } from './client'
+import { apiGet, apiRequest } from './client'
 
-// Cross-origin even in dev (different ports), so these three need
+// Cross-origin even in dev (different ports), so every one of these needs
 // `credentials: 'include'` or the browser will neither send nor store the
-// refresh cookie at all (ADR 0012). `fetchMe`/`changePassword` use the
-// Bearer token instead and need no cookie handling.
+// refresh cookie at all (ADR 0012). `fetchMe` is the one exception - it
+// uses the Bearer token only and sets no cookie.
 export const login = (credentials: LoginRequest) =>
   apiRequest<LoginResponse>('/auth/login', {
     method: 'POST',
@@ -35,5 +35,9 @@ export const logout = () =>
 
 export const fetchMe = () => apiGet<UserSummary>('/auth/me')
 
+/** N3: reissues this session's tokens rather than ending it - same
+ * response shape as `login`/`refresh` (a fresh refresh cookie included),
+ * unlike before this fix, when the API revoked every session including
+ * this one. */
 export const changePassword = (body: ChangePasswordRequest) =>
-  apiPost<UserSummary>('/auth/change-password', body)
+  apiRequest<LoginResponse>('/auth/change-password', { method: 'POST', body, credentials: 'include' })

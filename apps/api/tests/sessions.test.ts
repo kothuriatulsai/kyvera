@@ -267,21 +267,50 @@ describe("POST /auth/logout", () => {
 });
 
 describe("session revocation on other actions (ADR 0012)", () => {
-  it("a self-service password change revokes every session", async () => {
+  // N3 (revises ADR 0012 point 9): a self-service password change used to
+  // revoke every session including the one making the request, logging the
+  // user straight back out. It now keeps that one session alive (reissued
+  // tokens, same response shape as login/refresh) - the security goal (old
+  // tokens stop working everywhere else) still holds for every *other*
+  // session.
+  it("a self-service password change keeps this session alive but revokes every other one (N3)", async () => {
     const { email } = await createRealUser();
-    const loggedIn = await loginAs(email);
-    const cookie = extractRefreshCookie(loggedIn);
-    const accessToken = loggedIn.body.token as string;
+    // A second, independent login for the same user - not a second tab
+    // sharing the first session's cookie.
+    const thisLogin = await loginAs(email);
+    const otherLogin = await loginAs(email);
+    const oldAccessToken = thisLogin.body.token as string;
+    const otherAccessToken = otherLogin.body.token as string;
+    const otherCookie = extractRefreshCookie(otherLogin);
 
     const changed = await request(app)
       .post("/auth/change-password")
-      .set("Authorization", `Bearer ${accessToken}`)
+      .set("Authorization", `Bearer ${oldAccessToken}`)
       .send({ currentPassword: PASSWORD, newPassword: "a-brand-new-password" });
-    expect(changed.status).toBe(200);
 
-    const afterChange = await request(app).get("/projects").set("Authorization", `Bearer ${accessToken}`);
-    expect(afterChange.status).toBe(401);
-    expect((await refresh(cookie)).status).toBe(401);
+    expect(changed.status).toBe(200);
+    // Same response shape as login/refresh (LoginResponse), not a bare user
+    // object - a fresh token for this same session, not a sign-out.
+    expect(changed.body.token).toBeTypeOf("string");
+    expect(changed.body.user.mustChangePassword).toBe(false);
+    const newAccessToken = changed.body.token as string;
+    const newCookie = extractRefreshCookie(changed);
+
+    // The OLD access token is rejected - not because this session was
+    // revoked, but because it predates passwordChangedAt moving forward
+    // (ADR 0011) - the same check that already invalidates every
+    // outstanding token on a password change.
+    expect((await request(app).get("/projects").set("Authorization", `Bearer ${oldAccessToken}`)).status).toBe(401);
+    // The NEW access token this response carried works immediately.
+    expect((await request(app).get("/projects").set("Authorization", `Bearer ${newAccessToken}`)).status).toBe(200);
+    // This session was reissued, not revoked - its new refresh cookie works too.
+    expect((await refresh(newCookie)).status).toBe(200);
+
+    // The OTHER session is fully revoked, exactly as before this fix.
+    expect((await request(app).get("/projects").set("Authorization", `Bearer ${otherAccessToken}`)).status).toBe(
+      401,
+    );
+    expect((await refresh(otherCookie)).status).toBe(401);
   });
 
   it("an admin's password reset revokes every one of the target's sessions", async () => {

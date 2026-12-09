@@ -374,23 +374,20 @@ describe("a user with mustChangePassword set", () => {
       .send({ currentPassword: temporaryPassword, newPassword: "a-new-real-password" });
 
     expect(changed.status).toBe(200);
-    expect(changed.body.mustChangePassword).toBe(false);
+    // N3: same response shape as login/refresh now (LoginResponse) - a
+    // fresh token for this session, not a bare user object.
+    expect(changed.body.user.mustChangePassword).toBe(false);
 
-    // The change-password call itself issued no new token - the old one (now
-    // past its own passwordChangedAt stamp) must be rejected like any other
-    // post-reset token, and a fresh login is required.
+    // The OLD token (now past its own passwordChangedAt stamp) is rejected
+    // like any other post-reset token.
     const staleToken = await request(app).get("/projects").set("Authorization", `Bearer ${token}`);
     expect(staleToken.status).toBe(401);
 
-    const freshLogin = await request(app)
-      .post("/auth/login")
-      .send({ email: target.email, password: "a-new-real-password" });
-    expect(freshLogin.status).toBe(200);
-    expect(freshLogin.body.user.mustChangePassword).toBe(false);
-
+    // But a fresh login isn't required to keep working - the NEW token
+    // this very response carried already does.
     const projects = await request(app)
       .get("/projects")
-      .set("Authorization", `Bearer ${freshLogin.body.token}`);
+      .set("Authorization", `Bearer ${changed.body.token}`);
     expect(projects.status).toBe(200);
   });
 });
