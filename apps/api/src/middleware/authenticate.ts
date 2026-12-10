@@ -26,6 +26,7 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
     const resolved = await resolveActor(verifyAccessToken(token));
     req.actor = { id: resolved.id, role: resolved.role };
     req.mustChangePassword = resolved.mustChangePassword;
+    req.sessionId = resolved.sessionId;
     next();
   } catch (err) {
     next(err);
@@ -38,4 +39,14 @@ export function requireActor(req: Request): Actor {
     throw new UnauthorizedError("Authentication required");
   }
   return req.actor;
+}
+
+/** For handlers mounted behind `authenticate`; narrows `req.sessionId` to
+ * defined (N3: `authService.changePassword` needs it to know which
+ * session to keep alive). */
+export function requireSessionId(req: Request): string {
+  if (!req.sessionId) {
+    throw new UnauthorizedError("Authentication required");
+  }
+  return req.sessionId;
 }

@@ -416,7 +416,7 @@ describe('Confirm control', () => {
     expect(screen.queryByRole('button', { name: /^Confirm/ })).toBeNull()
   })
 
-  it('confirms and reloads on success', async () => {
+  it('requires an explicit confirm, then confirms and reloads on success', async () => {
     const api = stubApi([
       route('GET', TECH_PACK, { body: techPack() }),
       route('POST', '/tech-packs/tp1/versions/1/confirm', {
@@ -428,6 +428,10 @@ describe('Confirm control', () => {
     await screen.findByRole('button', { name: 'Confirm v1' })
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm v1' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(api.calls.some((c) => c.method === 'POST')).toBe(false) // still waiting on the confirm
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
 
     await vi.waitFor(() => {
       expect(api.calls.some((c) => c.path === '/tech-packs/tp1/versions/1/confirm' && c.method === 'POST')).toBe(
@@ -445,6 +449,8 @@ describe('Confirm control', () => {
     await screen.findByRole('button', { name: 'Confirm v1' })
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm v1' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
 
     expect((await screen.findByRole('alert')).textContent).toBe('Already confirmed')
   })
@@ -499,12 +505,15 @@ describe('Decision control', () => {
     await screen.findByRole('heading', { name: 'Decision' })
 
     fireEvent.click(screen.getByRole('radio', { name: 'Rejected' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    const dialog = await screen.findByRole('dialog')
 
-    expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.change(screen.getByLabelText('Notes'), { target: { value: '   ' } })
-    expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'bad BOM' } })
-    expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(within(dialog).getByRole('button', { name: 'Reject' }).className).toContain('button-danger')
+    expect((within(dialog).getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(within(dialog).getByLabelText('Notes'), { target: { value: '   ' } })
+    expect((within(dialog).getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(within(dialog).getByLabelText('Notes'), { target: { value: 'bad BOM' } })
+    expect((within(dialog).getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('can approve without a reason', async () => {
@@ -570,6 +579,9 @@ describe('Decision control', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'Approved' }))
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('button', { name: 'Approve' }).className).not.toContain('button-danger')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
 
     const link = await screen.findByRole('link', { name: 'View PR-000001' })
     expect(link.getAttribute('href')).toBe('/proto-requests/pr1')
@@ -605,8 +617,10 @@ describe('Decision control', () => {
     await screen.findByRole('heading', { name: 'Decision' })
 
     fireEvent.click(screen.getByRole('radio', { name: 'Rejected' }))
-    fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'bad BOM' } })
     fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText('Notes'), { target: { value: 'bad BOM' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reject' }))
 
     // The mocked reload resolves fast enough that there's no reliable window
     // to observe TechPackActions' own ephemeral banner separately from the
@@ -630,6 +644,8 @@ describe('Decision control', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'Approved' }))
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
 
     expect((await screen.findByRole('alert')).textContent).toBe('Already decided')
   })

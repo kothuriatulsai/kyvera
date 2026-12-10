@@ -528,6 +528,33 @@ describe('Team section', () => {
     expect(api.calls.some((c) => c.path === `${PROJECT}/members/${member.userId}/remove`)).toBe(true)
   })
 
+  // N7: the API blocks removing a member who's still the assigned
+  // Merchandiser on an uncompleted Proto Work (409) - this proves the web
+  // side surfaces that explanation rather than silently failing or removing
+  // them from the visible list anyway.
+  it('N7: shows the API\'s explanation and keeps the member listed when removal is blocked', async () => {
+    stubApi([
+      route('GET', PROJECT, { body: protoProject }),
+      route('GET', /^\/tech-packs$/, { body: [] }),
+      route('GET', /^\/proto-requests$/, { body: [] }),
+      route('GET', `${PROJECT}/members`, { body: [member] }),
+      route('POST', `${PROJECT}/members/${member.userId}/remove`, {
+        status: 409,
+        body: {
+          error:
+            'Cannot remove this member - they are still the assigned Merchandiser on an uncompleted Proto Work (PW-000001). Reassign it to someone else first.',
+        },
+      }),
+    ])
+    renderApp(PROJECT, { session: pmoSession })
+    await screen.findByText('Deepa Designer')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+
+    expect((await screen.findByRole('alert')).textContent).toContain('PW-000001')
+    expect(screen.getByText('Deepa Designer')).toBeTruthy()
+  })
+
   // B4 (bug): PMO is a see-all role (ADR 0013) - removing a PMO's
   // membership row doesn't change what they can see or do, so the button
   // must not be offered at all, even to a viewer who otherwise canManage.

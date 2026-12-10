@@ -150,13 +150,15 @@ td.delay {
   margin-left: auto;
 }
 
-/* U2: a floating popover anchored under the bell, not a block in normal
- * flow - it must never push the nav bar or page content around. */
-.notification-bell {
+/* N1: a floating popover anchored under its trigger, not a block in
+ * normal flow - it must never push the nav bar or page content around.
+ * Shared by the notification bell (U2) and the Users page's "Projects"
+ * popover - see components/Popover.tsx. */
+.popover {
   position: relative;
 }
 
-.notification-dropdown {
+.popover-panel {
   position: absolute;
   top: 100%;
   right: 0;
@@ -172,8 +174,16 @@ td.delay {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
 }
 
-.notification-dropdown:focus {
+.popover-panel:focus {
   outline: none;
+}
+
+/* The scrollable part of a popover's content, leaving any header/footer
+ * (e.g. the bell's "Mark all as read" / "View all") outside the scroll. */
+.popover-panel-scroll {
+  max-height: 20rem;
+  overflow-y: auto;
+  padding: 0.3rem 0.8rem;
 }
 
 .notification-dropdown-header {
@@ -340,6 +350,12 @@ button:disabled {
   cursor: not-allowed;
 }
 
+.button-danger {
+  border-color: var(--bad);
+  background: var(--bad);
+  color: white;
+}
+
 .link-button {
   border: none;
   background: none;
@@ -389,6 +405,24 @@ button:disabled {
   align-items: flex-start;
   gap: 0.6rem;
   margin: 1rem 0;
+}
+
+/* The Users table's per-row action group (Projects / Reset password /
+ * Deactivate) - a horizontal row that wraps as a group on a narrow screen,
+ * rather than each button wrapping mid-row. Deliberately not `.actions`
+ * above (a vertical list elsewhere) - same name, different shape, so each
+ * gets its own class instead of overloading one. */
+.user-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.role-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 
 .actions p {
@@ -478,6 +512,33 @@ button:disabled {
   font-size: 0.9rem;
 }
 
+/* N2: a focus-trapped modal overlay - see components/Modal.tsx. */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: color-mix(in srgb, canvasText 40%, transparent);
+}
+
+.modal-panel {
+  width: 100%;
+  max-width: 28rem;
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  padding: 1.25rem;
+  border-radius: 8px;
+  background: canvas;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+}
+
+.modal-panel:focus {
+  outline: none;
+}
+
 .confirm {
   border: 1px solid var(--warn);
   border-radius: 4px;
@@ -494,55 +555,3 @@ button:disabled {
   gap: 0.6rem;
 }
 
-/* --- responsible assignees popover --- */
-
-.assignees {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.info-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0.1rem;
-  border: none;
-  border-radius: 50%;
-  background: none;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.info-button:hover,
-.info-button[aria-expanded='true'] {
-  color: inherit;
-  background: color-mix(in srgb, currentColor 10%, transparent);
-}
-
-.popover {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  z-index: 10;
-  margin-top: 0.35rem;
-  min-width: 11rem;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: Canvas;
-  color: CanvasText;
-  box-shadow: 0 4px 14px rgb(0 0 0 / 15%);
-}
-
-.popover ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.popover li {
-  padding: 0.15rem 0;
-  white-space: nowrap;
-}

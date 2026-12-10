@@ -43,13 +43,39 @@ export function revoke(id: string, db: Db = prisma) {
   return db.userSession.update({ where: { id }, data: { revokedAt: new Date() } });
 }
 
-// Logout, password change, admin reset, deactivation (ADR 0012) - every one
-// of that user's sessions, not just the one making the request.
+// Logout, admin reset, deactivation (ADR 0012) - every one of that user's
+// sessions, not just the one making the request.
 export function revokeAllForUser(userId: string, db: Db = prisma) {
   return db.userSession.updateMany({
     where: { userId, revokedAt: null },
     data: { revokedAt: new Date() },
   });
+}
+
+// N3: a self-service password change keeps the session making the request
+// alive (see sessionService.reissue) - every *other* session for this user
+// still dies, same security goal as revokeAllForUser above.
+export function revokeAllForUserExcept(userId: string, exceptSessionId: string, db: Db = prisma) {
+  return db.userSession.updateMany({
+    where: { userId, revokedAt: null, id: { not: exceptSessionId } },
+    data: { revokedAt: new Date() },
+  });
+}
+
+// N3: mints a fresh secret for an already-authenticated session (password
+// change proved identity via the access token, not a presented refresh
+// cookie - so, unlike rotateIfCurrent, there's no client-supplied secret to
+// compare-and-swap against). Still records the old hash as
+// previousTokenHash/rotatedAt, so a refresh that was genuinely in flight
+// with the old secret at this exact moment still succeeds as the ordinary
+// grace-window race rotateSession already handles, rather than looking like
+// reuse.
+export function reissue(
+  id: string,
+  data: { tokenHash: string; previousTokenHash: string; rotatedAt: Date; lastUsedAt: Date },
+  db: Db = prisma,
+) {
+  return db.userSession.update({ where: { id }, data });
 }
 
 // Opportunistic cleanup, run once per login (ADR 0012) rather than on a

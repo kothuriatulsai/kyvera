@@ -1,5 +1,5 @@
 import type { Attachment, ManufacturerMaster, ProtoRequest, UserRole } from '@kyvera/shared-types'
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import {
   ALL_SESSIONS,
@@ -313,6 +313,9 @@ describe('Assign manufacturer control', () => {
 
     fireEvent.change(screen.getByLabelText('Manufacturer'), { target: { value: ACTIVE_MANUFACTURER.id } })
     fireEvent.click(screen.getByRole('button', { name: 'Assign' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(api.calls.some((c) => c.method === 'POST')).toBe(false) // still waiting on the confirm
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Assign' }))
 
     await vi.waitFor(() => {
       const call = api.calls.find((c) => c.path === '/proto-requests/proto1/manufacturer' && c.method === 'POST')
@@ -335,6 +338,8 @@ describe('Assign manufacturer control', () => {
 
     fireEvent.change(screen.getByLabelText('Manufacturer'), { target: { value: ACTIVE_MANUFACTURER.id } })
     fireEvent.click(screen.getByRole('button', { name: 'Assign' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Assign' }))
 
     expect((await screen.findByRole('alert')).textContent).toBe('Manufacturer Acme Fabrication is deactivated')
   })
@@ -471,7 +476,10 @@ describe('Confirm control', () => {
     await screen.findByRole('heading', { name: 'Confirm' })
 
     fireEvent.change(screen.getByLabelText('Agreed delivery date'), { target: { value: '2027-01-15' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Proto Request' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(api.calls.some((c) => c.method === 'POST')).toBe(false) // still waiting on the confirm
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm Proto Request' }))
 
     const link = await screen.findByRole('link', { name: 'View PW-000001' })
     expect(link.getAttribute('href')).toBe('/proto-work/pw1')
@@ -494,7 +502,9 @@ describe('Confirm control', () => {
     await screen.findByRole('heading', { name: 'Confirm' })
 
     fireEvent.change(screen.getByLabelText('Agreed delivery date'), { target: { value: '2027-01-15' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Proto Request' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm Proto Request' }))
 
     expect((await screen.findByRole('alert')).textContent).toBe('Already confirmed')
   })
@@ -516,7 +526,7 @@ describe('Confirm control', () => {
 
     expect((await screen.findByRole('alert')).textContent).toMatch(/future/)
     expect(input.value).toBe('')
-    expect((screen.getByRole('button', { name: 'Confirm' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Confirm Proto Request' }) as HTMLButtonElement).disabled).toBe(true)
     expect(api.calls.some((c) => c.path === '/proto-requests/proto1/confirm')).toBe(false)
   })
 })

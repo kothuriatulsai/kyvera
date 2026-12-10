@@ -139,7 +139,9 @@ export function ProtoWorkDetailPage() {
                 onPosted={reload}
               />
 
-              {showComplete && <CompleteProtoWorkControl protoWorkId={protoWork.id} onChanged={reload} />}
+              {showComplete && (
+                <CompleteProtoWorkControl protoWorkId={protoWork.id} code={protoWork.code} onChanged={reload} />
+              )}
             </>
           )
         }}

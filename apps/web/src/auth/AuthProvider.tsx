@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { LoginResponse, UserSummary } from '@kyvera/shared-types'
-import { fetchMe, login as loginRequest, logout as logoutRequest, refresh as refreshRequest } from '../api/auth'
+import {
+  changePassword as changePasswordRequest,
+  fetchMe,
+  login as loginRequest,
+  logout as logoutRequest,
+  refresh as refreshRequest,
+} from '../api/auth'
 import {
   hasAccessToken,
   setAccessToken,
@@ -157,9 +163,17 @@ export function AuthProvider({ children, initialSession }: AuthProviderProps) {
     setNotice('signed-out')
   }, [clearTimers])
 
-  const applyUserUpdate = useCallback((user: UserSummary) => {
-    setSession((prev) => (prev ? { ...prev, user } : prev))
-  }, [])
+  // N3: reuses the exact same "apply a fresh LoginResponse" path login/
+  // refresh already use - a password change mints new tokens for this same
+  // session rather than ending it, so the proactive-refresh/idle-warning
+  // timers restart from here too, same as any other successful auth.
+  const changePassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      const result = await changePasswordRequest({ currentPassword, newPassword })
+      applySuccessfulAuth(result)
+    },
+    [applySuccessfulAuth],
+  )
 
   const dismissRoleChangeNotice = useCallback(() => setRoleChangeNotice(null), [])
 
@@ -267,7 +281,7 @@ export function AuthProvider({ children, initialSession }: AuthProviderProps) {
       dismissRoleChangeNotice,
       login,
       logout,
-      applyUserUpdate,
+      changePassword,
       idleWarningVisible,
       staySignedIn,
     }),
@@ -278,7 +292,7 @@ export function AuthProvider({ children, initialSession }: AuthProviderProps) {
       dismissRoleChangeNotice,
       login,
       logout,
-      applyUserUpdate,
+      changePassword,
       idleWarningVisible,
       staySignedIn,
     ],

@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import type { ProtoWork } from '@kyvera/shared-types'
-import { ApiError } from '../api/client'
 import { fetchProjectMembers } from '../api/projects'
 import { assignMerchandiser, fetchProtoWorkList } from '../api/protoWork'
 import { useAsync } from '../hooks/useAsync'
 import { AsyncView } from './AsyncView'
+import { ConfirmDialog } from './ConfirmDialog'
 
 interface AssignMerchandiserControlProps {
   protoWork: ProtoWork
@@ -48,23 +48,18 @@ async function loadAssignData(projectId: string) {
 export function AssignMerchandiserControl({ protoWork, onChanged }: AssignMerchandiserControlProps) {
   const state = useAsync(() => loadAssignData(protoWork.projectId), protoWork.projectId)
   const [merchandiserId, setMerchandiserId] = useState(protoWork.assignedMerchandiserId ?? '')
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
 
-  const canSubmit = merchandiserId !== '' && !submitting
+  const canSubmit = merchandiserId !== ''
 
-  async function handleAssign() {
-    if (!canSubmit) return
-    setSubmitting(true)
-    setError(null)
+  async function handleConfirm() {
     try {
       await assignMerchandiser(protoWork.id, { merchandiserId })
+      setConfirming(false)
       await onChanged()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
       await onChanged()
-    } finally {
-      setSubmitting(false)
+      throw err
     }
   }
 
@@ -110,14 +105,20 @@ export function AssignMerchandiserControl({ protoWork, onChanged }: AssignMercha
               "In progress" is each Merchandiser's count of currently-uncompleted Proto Works across all Projects,
               not just this one.
             </p>
-            {error && (
-              <p role="alert" className="error">
-                {error}
-              </p>
-            )}
-            <button type="button" disabled={!canSubmit} onClick={handleAssign}>
-              {submitting ? 'Saving…' : protoWork.assignedMerchandiserId ? 'Reassign' : 'Assign'}
+            <button type="button" disabled={!canSubmit} onClick={() => setConfirming(true)}>
+              {protoWork.assignedMerchandiserId ? 'Reassign' : 'Assign'}
             </button>
+            <ConfirmDialog
+              open={confirming}
+              title={
+                protoWork.assignedMerchandiserId
+                  ? `Reassign ${protoWork.code} to ${merchandisers.find((m) => m.userId === merchandiserId)?.user.name ?? 'this merchandiser'}? This replaces the current assignment of ${protoWork.assignedMerchandiser?.name}.`
+                  : `Assign ${merchandisers.find((m) => m.userId === merchandiserId)?.user.name ?? 'this merchandiser'} to ${protoWork.code}?`
+              }
+              confirmLabel={protoWork.assignedMerchandiserId ? 'Reassign' : 'Assign'}
+              onConfirm={handleConfirm}
+              onCancel={() => setConfirming(false)}
+            />
           </div>
         )
       }}

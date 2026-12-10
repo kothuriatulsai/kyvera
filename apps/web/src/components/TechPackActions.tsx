@@ -87,11 +87,17 @@ export function TechPackActions({ techPack, onChanged }: TechPackActionsProps) {
         />
       )}
       {showConfirm && latest && (
-        <ConfirmControl techPackId={techPack.id} versionNumber={latest.versionNumber} onChanged={onChanged} />
+        <ConfirmControl
+          techPackId={techPack.id}
+          code={techPack.code}
+          versionNumber={latest.versionNumber}
+          onChanged={onChanged}
+        />
       )}
       {showDecide && latest && (
         <DecisionControl
           techPackId={techPack.id}
+          code={techPack.code}
           versionNumber={latest.versionNumber}
           onDecided={handleDecided}
           onChanged={onChanged}

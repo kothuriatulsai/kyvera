@@ -2,7 +2,11 @@ import { useState } from 'react'
 import { USER_ROLES, type ProjectMembership, type UserRole, type UserSummary } from '@kyvera/shared-types'
 import { ApiError } from '../api/client'
 import { changeUserRole, deactivateUser, fetchProjectsForUser, reactivateUser, resetPassword } from '../api/users'
-import { formatDate } from '../lib/format'
+import { useAuth } from '../auth/useAuth'
+import { ConfirmDialog } from './ConfirmDialog'
+import { formatDate, USER_ROLE_LABELS } from '../lib/format'
+import { Popover } from './Popover'
+import { TemporaryPasswordModal } from './TemporaryPasswordModal'
 
 interface UserRowProps {
   user: UserSummary
@@ -12,6 +16,8 @@ interface UserRowProps {
 /** One row of the Users table, with its role/active/password controls. Every
  * action is admin-only server-side; this just gives the admin something to click. */
 export function UserRow({ user, onChanged }: UserRowProps) {
+  const { session } = useAuth()
+  const isSelf = session?.user.id === user.id
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -27,21 +33,30 @@ export function UserRow({ user, onChanged }: UserRowProps) {
     setPendingRole(user.role)
   }
 
-  const [temporaryPassword, setTemporaryPassword] = useState<string | null>(null)
+  const [confirmingReset, setConfirmingReset] = useState(false)
+  const [passwordReveal, setPasswordReveal] = useState<{ email: string; temporaryPassword: string } | null>(null)
 
+  const [projectsOpen, setProjectsOpen] = useState(false)
   const [projects, setProjects] = useState<ProjectMembership[] | null>(null)
   const [projectsError, setProjectsError] = useState<string | null>(null)
 
-  async function handleToggleProjects() {
-    if (projects !== null) {
-      setProjects(null)
-      return
-    }
-    setProjectsError(null)
-    try {
-      setProjects(await fetchProjectsForUser(user.id))
-    } catch (err) {
-      setProjectsError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
+  // Closing always drops the cached list, so reopening always refetches -
+  // another admin could have changed this user's memberships meanwhile.
+  function handleProjectsOpenChange(nextOpen: boolean) {
+    setProjectsOpen(nextOpen)
+    if (!nextOpen) setProjects(null)
+  }
+
+  function handleToggleProjects() {
+    const opening = !projectsOpen
+    handleProjectsOpenChange(opening)
+    if (opening) {
+      setProjectsError(null)
+      fetchProjectsForUser(user.id)
+        .then(setProjects)
+        .catch((err: unknown) => {
+          setProjectsError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
+        })
     }
   }
 
@@ -63,18 +78,15 @@ export function UserRow({ user, onChanged }: UserRowProps) {
     setConfirmingRole(false)
   }
 
-  async function handleReset() {
-    setBusy(true)
-    setError(null)
-    try {
-      const result = await resetPassword(user.id)
-      setTemporaryPassword(result.temporaryPassword)
-      await onChanged()
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
-    } finally {
-      setBusy(false)
-    }
+  // N2: reset-password UX fix - a ConfirmDialog first (each click silently
+  // generated a fresh password and invalidated the previous one, which was
+  // correct but surprising if an admin hadn't copied it yet), then the new
+  // password is revealed exactly once in its own modal, never inline here.
+  async function handleConfirmReset() {
+    const result = await resetPassword(user.id)
+    setConfirmingReset(false)
+    setPasswordReveal({ email: user.email, temporaryPassword: result.temporaryPassword })
+    await onChanged()
   }
 
   return (
@@ -82,28 +94,30 @@ export function UserRow({ user, onChanged }: UserRowProps) {
       <td>{user.name}</td>
       <td>{user.email}</td>
       <td>
-        <select
-          value={pendingRole}
-          disabled={busy}
-          onChange={(e) => setPendingRole(e.target.value as UserRole)}
-        >
-          {USER_ROLES.map((role) => (
-            <option key={role} value={role}>
-              {role}
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          disabled={busy || pendingRole === user.role}
-          onClick={() => setConfirmingRole(true)}
-        >
-          Change
-        </button>
+        <span className="role-control">
+          <select
+            value={pendingRole}
+            disabled={busy}
+            onChange={(e) => setPendingRole(e.target.value as UserRole)}
+          >
+            {USER_ROLES.map((role) => (
+              <option key={role} value={role}>
+                {USER_ROLE_LABELS[role]}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={busy || pendingRole === user.role}
+            onClick={() => setConfirmingRole(true)}
+          >
+            Change
+          </button>
+        </span>
         {confirmingRole && (
           <span className="control">
             <p>
-              Change {user.name}&rsquo;s role to {pendingRole}?
+              Change {user.name}&rsquo;s role to {USER_ROLE_LABELS[pendingRole]}?
             </p>
             <button type="button" disabled={busy} onClick={handleConfirmRoleChange}>
               Confirm
@@ -121,28 +135,47 @@ export function UserRow({ user, onChanged }: UserRowProps) {
           </span>
         )}
       </td>
-      <td>{user.isActive ? 'Active' : 'Inactive'}</td>
-      <td>{formatDate(user.createdAt)}</td>
       <td>
-        <button type="button" onClick={handleToggleProjects}>
-          {projects === null ? 'Show' : 'Hide'}
-        </button>
-        {projectsError && (
-          <p role="alert" className="error">
-            {projectsError}
-          </p>
-        )}
-        {projects !== null && (
-          <ul>
-            {projects.length === 0 ? (
-              <li className="muted">No projects</li>
-            ) : (
-              projects.map((membership) => <li key={membership.id}>{membership.project.code}</li>)
-            )}
-          </ul>
-        )}
+        {user.isActive ? (user.mustChangePassword ? 'Awaiting first login' : 'Active') : 'Inactive'}
       </td>
-      <td className="actions">
+      <td>{formatDate(user.createdAt)}</td>
+      <td className="user-actions">
+        {/* N1: a shared floating popover (see components/Popover.tsx),
+            anchored under this row's own button - not a block pushed into
+            normal flow, and not shared with any other row's trigger. */}
+        <Popover
+          label="Projects"
+          open={projectsOpen}
+          onToggle={handleToggleProjects}
+          onOpenChange={handleProjectsOpenChange}
+          panelLabel={`${user.name}'s projects`}
+        >
+          <div className="popover-panel-scroll">
+            {projectsError ? (
+              <p role="alert" className="error">
+                {projectsError}
+              </p>
+            ) : projects === null ? (
+              <p className="muted">Loading…</p>
+            ) : projects.length === 0 ? (
+              <p className="muted">No projects</p>
+            ) : (
+              <ul>
+                {projects.map((membership) => (
+                  <li key={membership.id}>{membership.project.code}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </Popover>
+        {/* Hidden for the signed-in admin's own row, same as self-deactivation:
+            they change their own password via /account instead, which keeps
+            their session alive (N3) rather than signing them out everywhere. */}
+        {!isSelf && (
+          <button type="button" disabled={busy} onClick={() => setConfirmingReset(true)}>
+            Reset password
+          </button>
+        )}
         {user.isActive ? (
           <button type="button" disabled={busy} onClick={() => run(() => deactivateUser(user.id))}>
             Deactivate
@@ -152,26 +185,19 @@ export function UserRow({ user, onChanged }: UserRowProps) {
             Reactivate
           </button>
         )}
-        {temporaryPassword ? (
-          <span className="control">
-            <p>
-              Temporary password: <code>{temporaryPassword}</code>
-            </p>
-            <p className="muted">Make a note of it now - it won&rsquo;t be shown again.</p>
-            <button type="button" onClick={() => setTemporaryPassword(null)}>
-              Done
-            </button>
-          </span>
-        ) : (
-          <button type="button" disabled={busy} onClick={handleReset}>
-            Reset password
-          </button>
-        )}
         {error && (
           <p role="alert" className="error">
             {error}
           </p>
         )}
+        <ConfirmDialog
+          open={confirmingReset}
+          title={`Reset password for ${user.name}? Their current or temporary password will stop working and they'll be signed out everywhere.`}
+          confirmLabel="Reset password"
+          onConfirm={handleConfirmReset}
+          onCancel={() => setConfirmingReset(false)}
+        />
+        <TemporaryPasswordModal reveal={passwordReveal} onClose={() => setPasswordReveal(null)} />
       </td>
     </tr>
   )

@@ -1,29 +1,28 @@
 import { useState } from 'react'
-import { ApiError } from '../api/client'
 import { confirmTechPackVersion } from '../api/techPacks'
+import { ConfirmDialog } from './ConfirmDialog'
 
 interface ConfirmControlProps {
   techPackId: string
+  code: string
   versionNumber: number
   onChanged: () => Promise<void>
 }
 
 /** ENGINEERING confirms the latest version, shown only while it's unconfirmed. */
-export function ConfirmControl({ techPackId, versionNumber, onChanged }: ConfirmControlProps) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+export function ConfirmControl({ techPackId, code, versionNumber, onChanged }: ConfirmControlProps) {
+  const [confirming, setConfirming] = useState(false)
 
-  async function handleClick() {
-    setBusy(true)
-    setError(null)
+  async function handleConfirm() {
     try {
       await confirmTechPackVersion(techPackId, versionNumber)
+      setConfirming(false)
       await onChanged()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
+      // A 409 usually means the version changed underneath (a concurrent
+      // upload, say) - reload so the page reflects it.
       await onChanged()
-    } finally {
-      setBusy(false)
+      throw err
     }
   }
 
@@ -31,14 +30,16 @@ export function ConfirmControl({ techPackId, versionNumber, onChanged }: Confirm
     <div className="control">
       <h3>Confirm</h3>
       <p className="muted">Confirms v{versionNumber} is ready for Management's decision.</p>
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      <button type="button" disabled={busy} onClick={handleClick}>
-        {busy ? 'Confirming…' : `Confirm v${versionNumber}`}
+      <button type="button" onClick={() => setConfirming(true)}>
+        Confirm v{versionNumber}
       </button>
+      <ConfirmDialog
+        open={confirming}
+        title={`Confirm ${code} v${versionNumber}? Management will be asked to approve or reject it.`}
+        confirmLabel="Confirm"
+        onConfirm={handleConfirm}
+        onCancel={() => setConfirming(false)}
+      />
     </div>
   )
 }

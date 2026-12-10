@@ -21,9 +21,11 @@ export interface AuthContextValue {
   login: (email: string, password: string) => Promise<void>
   /** Revokes the session (ADR 0012) and clears local state. */
   logout: () => void
-  /** Replaces the session's user object - after the user changes their own
-   * password, or after a background resync picks up fresher data. */
-  applyUserUpdate: (user: UserSummary) => void
+  /** N3: changes the caller's own password. Keeps this session alive
+   * (reissued tokens, same as a fresh login) rather than ending it - every
+   * *other* session for this account is still revoked. Rejects with an
+   * `ApiError` on a wrong current password or a policy violation. */
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>
   /** True once idle time is within a minute of ending the session (ADR 0012). */
   idleWarningVisible: boolean
   /** Treated as activity: refreshes immediately and hides the warning. */

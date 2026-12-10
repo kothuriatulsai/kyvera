@@ -287,8 +287,18 @@ describe('a forced password change (ADR 0011)', () => {
   })
 
   it('lets them change it, then navigates away and unblocks the rest of the app', async () => {
+    // N3: same LoginResponse shape as login/refresh now - a fresh token
+    // for this same session, not a bare user object.
     const api = stubApi([
-      route('POST', '/auth/change-password', { body: { ...adminUser, mustChangePassword: false } }),
+      route('POST', '/auth/change-password', {
+        body: {
+          token: 'tok-after-change',
+          tokenType: 'Bearer',
+          expiresIn: 900,
+          idleTimeoutSeconds: 1800,
+          user: { ...adminUser, mustChangePassword: false },
+        },
+      }),
       route('GET', '/me/tasks', { body: [] }),
     ])
     renderApp('/projects', { session: mustChangeSession })
@@ -304,6 +314,47 @@ describe('a forced password change (ADR 0011)', () => {
       currentPassword: 'the-temp-password',
       newPassword: 'a-real-password',
     })
+    // N3: the session stays alive with the *new* token the response
+    // carried - not signed out. (The background poll's own very first
+    // /me/tasks call, from before the change, still used the old token -
+    // this looks for a *later* call that already carries the new one.)
+    const tasksCalls = api.calls.filter((c) => c.path === '/me/tasks')
+    expect(tasksCalls.some((c) => c.authorization === 'Bearer tok-after-change')).toBe(true)
+  })
+})
+
+// N3: an already-settled Account page (not the mustChangePassword-forced
+// redirect above) - a successful change shows a confirmation and stays put.
+describe('an ordinary password change from the Account page (N3)', () => {
+  it('shows "Password updated" and stays on the page, using the reissued token afterward', async () => {
+    const api = stubApi([
+      route('POST', '/auth/change-password', {
+        body: {
+          token: 'tok-reissued',
+          tokenType: 'Bearer',
+          expiresIn: 900,
+          idleTimeoutSeconds: 1800,
+          user: { ...adminUser, mustChangePassword: false },
+        },
+      }),
+      route('GET', '/me/notifications', { body: { items: [], nextCursor: null } }),
+    ])
+    renderApp('/account', { session: { token: 'tok-original', user: adminUser } })
+    await screen.findByRole('heading', { name: 'My account' })
+
+    fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'old-password' } })
+    fireEvent.change(screen.getByLabelText('New password'), { target: { value: 'a-new-password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+
+    await screen.findByText('Password updated.')
+    expect(screen.getByRole('heading', { name: 'My account' })).toBeTruthy()
+
+    // The reissued token is what later requests use - prove it with an
+    // unrelated authenticated call, e.g. opening the notification bell.
+    fireEvent.click(screen.getByRole('button', { name: /Notifications/ }))
+    await screen.findByText('No notifications yet.')
+    const notificationsCall = api.calls.find((c) => c.path === '/me/notifications')
+    expect(notificationsCall?.authorization).toBe('Bearer tok-reissued')
   })
 })
 

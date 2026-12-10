@@ -67,9 +67,11 @@ export interface LoginRequest {
 }
 
 /**
- * Response of `POST /auth/login` and `POST /auth/refresh` (ADR 0012 - same
- * shape, since restoring a session on page load and refreshing one are the
- * same operation from the caller's point of view). Send `token` as
+ * Response of `POST /auth/login`, `POST /auth/refresh`, and - as of N3 -
+ * `POST /auth/change-password` (ADR 0012 - all three mint a fresh token
+ * for a session the caller keeps using, which is the same operation from
+ * the caller's point of view whether that session is brand new, renewed,
+ * or just reissued after a password change). Send `token` as
  * `Authorization: Bearer <token>`. A refresh-token cookie is set alongside
  * this response; there is nothing about it in the body - it's httpOnly.
  */

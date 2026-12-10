@@ -142,11 +142,10 @@ refusal load-bearing in a new way - CORS forbids pairing credentials with
 requirement was never optional here.
 
 **9. Revocation hooks: logout, password change, admin reset, deactivation -
-not role change.** `authService.changePassword` and
-`userManagementService.deactivateUser` / `resetPassword` each call
-`sessionService.revokeAllForUser` after their own update, on top of the
-`passwordChangedAt` / `isActive` checks ADR 0011 already had. This is
-necessary, not redundant with those checks: `resolveActor`'s `isActive`
+not role change.** `userManagementService.deactivateUser` / `resetPassword`
+each call `sessionService.revokeAllForUser` after their own update, on top
+of the `passwordChangedAt` / `isActive` checks ADR 0011 already had. This
+is necessary, not redundant with those checks: `resolveActor`'s `isActive`
 check only ever runs on a request that presents an *access* token: without
 also revoking the session, a deactivated user's still-valid *refresh*
 token would keep minting brand-new access tokens indefinitely. A role
@@ -154,6 +153,33 @@ change deliberately does not revoke anything - ADR 0011 point 6 already
 makes a role change visible in an open tab within one 403, and a role
 change is not the kind of event this ADR treats as "end the session";
 forcing a re-login over it would be disproportionate.
+
+**Revised 2026-12-09 (N3): a self-service password change no longer
+revokes the session making the request.** The original behavior above
+("every session dies, including this one") was true for `authService.
+changePassword` too, which meant the one person every reset/change is
+*for* got logged straight back out by the act of securing their own
+account - true whether this was the normal Account-page change or the
+`mustChangePassword`-forced one. Revised: `changePassword` now calls
+`sessionService.revokeAllForUserExcept(actorId, sessionId)` (every *other*
+session for this user, same security goal - old tokens stop working
+everywhere else) and `sessionService.reissue(sessionId)` for the one
+making the request - a fresh secret and a fresh access token for the
+*same* session row, not a new one, returned in the same `LoginResponse`
+shape `login`/`refresh` already use so the web app can apply it the same
+way. `reissue` still records the old hash as `previousTokenHash`/
+`rotatedAt` exactly like an ordinary rotation does, so a refresh that was
+genuinely in flight with the pre-change secret at that exact moment
+succeeds as the usual grace-window race (point 4) rather than looking like
+reuse. This changes who `req.actor` can tell `authenticate` about:
+`resolveActor`'s return gained a `sessionId` field (`ResolvedActor`, kept
+off `Actor` itself, same reasoning as `mustChangePassword`), stashed as
+`req.sessionId` and read back via a new `requireSessionId` - the first
+place anything past authentication has needed to know *which* session a
+request's access token belongs to. Admin reset and deactivation are
+unchanged: those act on *someone else's* account, with no "current
+session of the target's" to preserve, so they still revoke every session
+for the target unconditionally.
 
 **10. Cleanup happens on login, not on a timer.** `createSession` calls
 `sessionRepository.deleteStale()` (rows that are revoked or past
@@ -218,9 +244,12 @@ No other code schedules a recurring request.
   race, a genuinely concurrent double-refresh with the same cookie (point 4,
   as revised), reuse detection outside the grace window, idle timeout, the
   absolute limit, logout, an Origin-less/disallowed-Origin refresh and
-  logout being rejected, and that password change / admin reset /
-  deactivation each revoke every session for that user while a role change
-  does not. The Playwright smoke test gained a reload step between login
+  logout being rejected, and that admin reset / deactivation each revoke
+  every session for that user while a role change does not. **Revised
+  2026-12-09 (N3)**: the password-change case in that same list is now its
+  own test, proving the opposite of what it used to - the session making
+  the request survives with reissued tokens while every *other* session for
+  that user is still fully revoked. The Playwright smoke test gained a reload step between login
   and navigating to Proto Requests, to exercise silent restore end-to-end,
   not just under mocks.
 

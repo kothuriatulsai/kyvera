@@ -1,6 +1,7 @@
 import type { UserRole } from "@prisma/client";
 import * as projectMemberRepository from "../repositories/projectMemberRepository";
 import * as projectRepository from "../repositories/projectRepository";
+import * as protoWorkRepository from "../repositories/protoWorkRepository";
 import * as userRepository from "../repositories/userRepository";
 import { prisma } from "../repositories/prismaClient";
 import * as notificationService from "./notificationService";
@@ -114,12 +115,32 @@ export async function addMember(actor: Actor, projectId: string, targetUserId: s
   return addMemberRow(projectId, targetUserId, actor.id);
 }
 
+// N7: the SOP's Stage 5 (step 21) names a specific person - "the assigned
+// merchandiser updates the work record" - so removing them from the Team
+// while they're still responsible for an uncompleted Proto Work in this
+// Project would leave that record with nobody who can act on it. PMO must
+// reassign the Proto Work first; the old assignment stays in
+// ProtoWorkDeliveryConfirmation/the audit trail either way - reassigning
+// doesn't erase who did it before.
+async function assertNotResponsibleForUnfinishedWork(projectId: string, targetUserId: string) {
+  const assigned = await protoWorkRepository.findManyAssignedTo(targetUserId, [projectId]);
+  if (assigned.length === 0) return;
+
+  const codes = assigned.map((pw) => pw.code).join(", ");
+  throw new ConflictError(
+    `Cannot remove this member - they are still the assigned Merchandiser on an uncompleted Proto Work ` +
+      `(${codes}). Reassign it to someone else first.`,
+  );
+}
+
 export async function removeMember(actor: Actor, projectId: string, targetUserId: string) {
   await visibility.assertProjectVisible(actor, projectId);
 
   if (!(await visibility.isProjectMember(projectId, targetUserId))) {
     throw new NotFoundError(`${targetUserId} is not a member of this Project`);
   }
+
+  await assertNotResponsibleForUnfinishedWork(projectId, targetUserId);
 
   const project = await projectRepository.findCodeAndName(projectId);
 

@@ -1,10 +1,12 @@
-import { useState, type FormEvent } from 'react'
-import { ApiError } from '../api/client'
+import { useState } from 'react'
 import { confirmProtoRequest } from '../api/protoRequests'
+import { ConfirmDialog } from './ConfirmDialog'
 import { earliestAllowedDeliveryDate, isPastOrPresentDeliveryDate } from '../lib/deliveryDate'
+import { formatDate } from '../lib/format'
 
 interface ConfirmProtoRequestControlProps {
   protoRequestId: string
+  code: string
   onChanged: () => Promise<void>
 }
 
@@ -12,14 +14,13 @@ const MIN_DELIVERY_DATE = earliestAllowedDeliveryDate()
 
 /** PMO/ADMIN confirms once a manufacturer and PO are both set (ADR 0015
  * step 19) - creates a Proto Work and releases it to the Work Queue. */
-export function ConfirmProtoRequestControl({ protoRequestId, onChanged }: ConfirmProtoRequestControlProps) {
+export function ConfirmProtoRequestControl({ protoRequestId, code, onChanged }: ConfirmProtoRequestControlProps) {
   const [agreedDeliveryDate, setAgreedDeliveryDate] = useState('')
   const [dateError, setDateError] = useState<string | null>(null)
   const [confirmationNote, setConfirmationNote] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
 
-  const canSubmit = agreedDeliveryDate !== '' && !submitting
+  const canSubmit = agreedDeliveryDate !== ''
 
   // U4: the API's own rejection is the one that actually matters - this is
   // just so a past date never gets as far as submitting at all.
@@ -33,29 +34,23 @@ export function ConfirmProtoRequestControl({ protoRequestId, onChanged }: Confir
     setAgreedDeliveryDate(value)
   }
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
-    if (!canSubmit) return
-
-    setSubmitting(true)
-    setError(null)
+  async function handleConfirm() {
+    const trimmedNote = confirmationNote.trim()
     try {
-      const trimmedNote = confirmationNote.trim()
       await confirmProtoRequest(protoRequestId, {
         agreedDeliveryDate,
         ...(trimmedNote !== '' ? { confirmationNote: trimmedNote } : {}),
       })
+      setConfirming(false)
       await onChanged()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
       await onChanged()
-    } finally {
-      setSubmitting(false)
+      throw err
     }
   }
 
   return (
-    <form className="control" onSubmit={handleSubmit}>
+    <div className="control">
       <h3>Confirm</h3>
       <p className="muted">Releases this Proto Request to the Work Queue as a new Proto Work.</p>
       <label>
@@ -76,14 +71,16 @@ export function ConfirmProtoRequestControl({ protoRequestId, onChanged }: Confir
         Confirmation note <span className="muted">(optional)</span>
         <textarea rows={2} value={confirmationNote} onChange={(e) => setConfirmationNote(e.target.value)} />
       </label>
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      <button type="submit" disabled={!canSubmit}>
-        {submitting ? 'Confirming…' : 'Confirm'}
+      <button type="button" disabled={!canSubmit} onClick={() => setConfirming(true)}>
+        Confirm Proto Request
       </button>
-    </form>
+      <ConfirmDialog
+        open={confirming}
+        title={`Confirm ${code}? This creates a Proto Work with an agreed delivery date of ${formatDate(agreedDeliveryDate)} and releases it to the Work Queue.`}
+        confirmLabel="Confirm Proto Request"
+        onConfirm={handleConfirm}
+        onCancel={() => setConfirming(false)}
+      />
+    </div>
   )
 }
