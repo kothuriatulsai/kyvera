@@ -203,7 +203,7 @@ test('Stage 3->5 happy path: Tech Pack through to a completed Proto Work, with a
   await page.getByRole('link', { name: techPackCode }).click()
   await page.getByRole('radio', { name: 'Approved' }).click()
   await page.getByRole('button', { name: 'Approve' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Approve' }).click()
   await page.getByRole('link', { name: /^View PR-/ }).click()
   const protoRequestCode = await waitForHeadingCode(page, 'PR-')
 
@@ -215,7 +215,7 @@ test('Stage 3->5 happy path: Tech Pack through to a completed Proto Work, with a
   await page.locator('tr', { hasText: protoRequestCode }).getByRole('link').first().click()
   await page.getByLabel('Manufacturer').selectOption({ label: manufacturerName })
   await page.getByRole('button', { name: 'Assign' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Assign' }).click()
   // Scoped to the fact itself, not a loose text match - the picker's own
   // <option> for this manufacturer is still in the DOM (just inside a
   // "Reassign manufacturer" form now) and would otherwise double-match.
@@ -244,7 +244,7 @@ test('Stage 3->5 happy path: Tech Pack through to a completed Proto Work, with a
   await page.locator('tr', { hasText: protoRequestCode }).getByRole('link').first().click()
   await page.getByLabel('Agreed delivery date').fill('2027-01-15')
   await page.getByRole('button', { name: 'Confirm Proto Request' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirm Proto Request' }).click()
   await page.getByRole('link', { name: /^View PW-/ }).click()
   const protoWorkCode = await waitForHeadingCode(page, 'PW-')
 
@@ -252,7 +252,7 @@ test('Stage 3->5 happy path: Tech Pack through to a completed Proto Work, with a
   // the Work Queue's, already on this page. ---
   await selectMerchandiserByNamePrefix(page, 'Milo Merchandiser')
   await page.getByRole('button', { name: 'Assign' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Assign' }).click()
   // Scoped for the same reason as the manufacturer check above - the
   // picker's own <option>s (now under "Reassign merchandiser") would
   // otherwise double-match a loose "Milo Merchandiser" text search.
@@ -278,7 +278,7 @@ test('Stage 3->5 happy path: Tech Pack through to a completed Proto Work, with a
   await expect(page.getByText('Manufacturer confirmed production start.')).toBeVisible()
 
   await page.getByRole('button', { name: 'Mark complete' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Mark complete' }).click()
   await expect(page.getByText('(completed)')).toBeVisible()
 
   await logOut(page)
