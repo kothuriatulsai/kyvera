@@ -5,6 +5,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 
 interface DecisionControlProps {
   techPackId: string
+  code: string
   versionNumber: number
   /** Reports the full response up to the parent on success, which shows the
    * outcome (link to the new Proto Request, or to the successor TechPack) -
@@ -22,7 +23,7 @@ interface DecisionControlProps {
  * N2: picking a decision just opens a ConfirmDialog - the notes field (its
  * required-reason form when rejecting) lives inside that dialog, not the
  * page, so the irreversible action and its justification are seen together. */
-export function DecisionControl({ techPackId, versionNumber, onDecided, onChanged }: DecisionControlProps) {
+export function DecisionControl({ techPackId, code, versionNumber, onDecided, onChanged }: DecisionControlProps) {
   const [decision, setDecision] = useState<ApprovalDecision | null>(null)
   const [notes, setNotes] = useState('')
   const [confirming, setConfirming] = useState(false)
@@ -93,8 +94,8 @@ export function DecisionControl({ techPackId, versionNumber, onDecided, onChange
         open={confirming}
         title={
           decision === 'APPROVED'
-            ? `Approve v${versionNumber}? This creates a Proto Request and can't be undone.`
-            : `Reject v${versionNumber}? This voids this Tech Pack and starts a new one under the same Project, and can't be undone.`
+            ? `Approve ${code} v${versionNumber}? This creates a Proto Request and starts Stage 4. Can't be undone.`
+            : `Reject ${code} v${versionNumber}? This voids ${code} and starts a new Tech Pack under the same Project, using your notes as the reason. Can't be undone.`
         }
         confirmDisabled={rejectingWithoutNotes}
         onConfirm={handleConfirm}

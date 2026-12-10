@@ -4,12 +4,13 @@ import { ConfirmDialog } from './ConfirmDialog'
 
 interface ConfirmControlProps {
   techPackId: string
+  code: string
   versionNumber: number
   onChanged: () => Promise<void>
 }
 
 /** ENGINEERING confirms the latest version, shown only while it's unconfirmed. */
-export function ConfirmControl({ techPackId, versionNumber, onChanged }: ConfirmControlProps) {
+export function ConfirmControl({ techPackId, code, versionNumber, onChanged }: ConfirmControlProps) {
   const [confirming, setConfirming] = useState(false)
 
   async function handleConfirm() {
@@ -34,7 +35,7 @@ export function ConfirmControl({ techPackId, versionNumber, onChanged }: Confirm
       </button>
       <ConfirmDialog
         open={confirming}
-        title={`Confirm v${versionNumber} is ready for Management's decision?`}
+        title={`Confirm ${code} v${versionNumber}? Management will be asked to approve or reject it.`}
         onConfirm={handleConfirm}
         onCancel={() => setConfirming(false)}
       />

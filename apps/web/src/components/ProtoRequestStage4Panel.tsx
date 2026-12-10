@@ -104,13 +104,16 @@ export function ProtoRequestStage4Panel({ protoRequest, onChanged }: ProtoReques
           {showAssign && (
             <AssignManufacturerControl
               protoRequestId={protoRequest.id}
+              code={protoRequest.code}
               current={protoRequest.manufacturer}
               currentCommercialNotes={protoRequest.commercialNotes}
               onChanged={onChanged}
             />
           )}
           {showUploadPo && <UploadPoControl protoRequestId={protoRequest.id} onChanged={onChanged} />}
-          {showConfirm && <ConfirmProtoRequestControl protoRequestId={protoRequest.id} onChanged={onChanged} />}
+          {showConfirm && (
+            <ConfirmProtoRequestControl protoRequestId={protoRequest.id} code={protoRequest.code} onChanged={onChanged} />
+          )}
         </div>
       )}
     </section>

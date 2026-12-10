@@ -112,8 +112,8 @@ export function AssignMerchandiserControl({ protoWork, onChanged }: AssignMercha
               open={confirming}
               title={
                 protoWork.assignedMerchandiserId
-                  ? `Reassign to ${merchandisers.find((m) => m.userId === merchandiserId)?.user.name ?? 'this merchandiser'}? This replaces the current assignment of ${protoWork.assignedMerchandiser?.name}.`
-                  : `Assign ${merchandisers.find((m) => m.userId === merchandiserId)?.user.name ?? 'this merchandiser'} to this Proto Work?`
+                  ? `Reassign ${protoWork.code} to ${merchandisers.find((m) => m.userId === merchandiserId)?.user.name ?? 'this merchandiser'}? This replaces the current assignment of ${protoWork.assignedMerchandiser?.name}.`
+                  : `Assign ${merchandisers.find((m) => m.userId === merchandiserId)?.user.name ?? 'this merchandiser'} to ${protoWork.code}?`
               }
               onConfirm={handleConfirm}
               onCancel={() => setConfirming(false)}

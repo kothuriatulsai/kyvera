@@ -8,6 +8,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 
 interface AssignManufacturerControlProps {
   protoRequestId: string
+  code: string
   /** Null before the first assignment - controls the "Assign"/"Reassign" wording. */
   current: ManufacturerMaster | null
   currentCommercialNotes: string | null
@@ -24,6 +25,7 @@ interface AssignManufacturerControlProps {
  */
 export function AssignManufacturerControl({
   protoRequestId,
+  code,
   current,
   currentCommercialNotes,
   onChanged,
@@ -82,8 +84,8 @@ export function AssignManufacturerControl({
               open={confirming}
               title={
                 current
-                  ? `Reassign the manufacturer to ${manufacturers.find((m) => m.id === manufacturerId)?.name ?? 'this manufacturer'}? This replaces the current assignment of ${current.name}.`
-                  : `Assign ${manufacturers.find((m) => m.id === manufacturerId)?.name ?? 'this manufacturer'} as the manufacturer for this Proto Request?`
+                  ? `Reassign ${code}'s manufacturer to ${manufacturers.find((m) => m.id === manufacturerId)?.name ?? 'this manufacturer'}? This replaces the current assignment of ${current.name}.`
+                  : `Assign ${manufacturers.find((m) => m.id === manufacturerId)?.name ?? 'this manufacturer'} as ${code}'s manufacturer?`
               }
               onConfirm={handleConfirm}
               onCancel={() => setConfirming(false)}

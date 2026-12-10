@@ -2,9 +2,11 @@ import { useState } from 'react'
 import { confirmProtoRequest } from '../api/protoRequests'
 import { ConfirmDialog } from './ConfirmDialog'
 import { earliestAllowedDeliveryDate, isPastOrPresentDeliveryDate } from '../lib/deliveryDate'
+import { formatDate } from '../lib/format'
 
 interface ConfirmProtoRequestControlProps {
   protoRequestId: string
+  code: string
   onChanged: () => Promise<void>
 }
 
@@ -12,7 +14,7 @@ const MIN_DELIVERY_DATE = earliestAllowedDeliveryDate()
 
 /** PMO/ADMIN confirms once a manufacturer and PO are both set (ADR 0015
  * step 19) - creates a Proto Work and releases it to the Work Queue. */
-export function ConfirmProtoRequestControl({ protoRequestId, onChanged }: ConfirmProtoRequestControlProps) {
+export function ConfirmProtoRequestControl({ protoRequestId, code, onChanged }: ConfirmProtoRequestControlProps) {
   const [agreedDeliveryDate, setAgreedDeliveryDate] = useState('')
   const [dateError, setDateError] = useState<string | null>(null)
   const [confirmationNote, setConfirmationNote] = useState('')
@@ -74,7 +76,7 @@ export function ConfirmProtoRequestControl({ protoRequestId, onChanged }: Confir
       </button>
       <ConfirmDialog
         open={confirming}
-        title="Confirm this Proto Request? This creates a Proto Work and releases it to the Work Queue."
+        title={`Confirm ${code}? This creates a Proto Work with an agreed delivery date of ${formatDate(agreedDeliveryDate)} and releases it to the Work Queue.`}
         onConfirm={handleConfirm}
         onCancel={() => setConfirming(false)}
       />
