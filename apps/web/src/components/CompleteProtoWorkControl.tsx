@@ -34,6 +34,7 @@ export function CompleteProtoWorkControl({ protoWorkId, code, onChanged }: Compl
       <ConfirmDialog
         open={confirming}
         title={`Mark ${code} complete? It closes out and drops off the active Work Queue - no more updates or delivery reconfirmations. Can't be undone.`}
+        confirmLabel="Mark complete"
         onConfirm={handleConfirm}
         onCancel={() => setConfirming(false)}
       />

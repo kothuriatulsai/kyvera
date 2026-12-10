@@ -14,6 +14,9 @@ interface ConfirmDialogProps {
   /** Disables Confirm beyond the in-flight check - e.g. a required reason
    * field that's still empty. */
   confirmDisabled?: boolean
+  /** Styles the confirm button as destructive (e.g. Reject) - red, not the
+   * default neutral button. */
+  danger?: boolean
   /**
    * The action itself. If it throws, the dialog shows the error and stays
    * open so the admin can retry; on success, closing the dialog is the
@@ -36,6 +39,7 @@ export function ConfirmDialog({
   children,
   confirmLabel = 'Confirm',
   confirmDisabled,
+  danger,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -78,7 +82,12 @@ export function ConfirmDialog({
         </p>
       )}
       <div className="confirm-buttons">
-        <button type="button" onClick={handleConfirm} disabled={submitting || confirmDisabled}>
+        <button
+          type="button"
+          className={danger ? 'button-danger' : undefined}
+          onClick={handleConfirm}
+          disabled={submitting || confirmDisabled}
+        >
           {submitting ? `${confirmLabel}…` : confirmLabel}
         </button>
         <button type="button" onClick={onCancel} disabled={submitting}>

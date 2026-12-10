@@ -213,7 +213,7 @@ describe('Reset password control', () => {
     )
     expect(api.calls.some((c) => c.method === 'POST')).toBe(false) // still waiting on the confirm
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset password' }))
 
     await screen.findByText('generated-abc123')
     expect(api.calls.find((c) => c.method === 'POST' && c.path === '/users/u-finance/reset-password')).toBeTruthy()

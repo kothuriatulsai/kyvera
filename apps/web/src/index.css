@@ -350,6 +350,12 @@ button:disabled {
   cursor: not-allowed;
 }
 
+.button-danger {
+  border-color: var(--bad);
+  background: var(--bad);
+  color: white;
+}
+
 .link-button {
   border: none;
   background: none;

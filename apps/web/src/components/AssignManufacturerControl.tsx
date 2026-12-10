@@ -87,6 +87,7 @@ export function AssignManufacturerControl({
                   ? `Reassign ${code}'s manufacturer to ${manufacturers.find((m) => m.id === manufacturerId)?.name ?? 'this manufacturer'}? This replaces the current assignment of ${current.name}.`
                   : `Assign ${manufacturers.find((m) => m.id === manufacturerId)?.name ?? 'this manufacturer'} as ${code}'s manufacturer?`
               }
+              confirmLabel={current ? 'Reassign' : 'Assign'}
               onConfirm={handleConfirm}
               onCancel={() => setConfirming(false)}
             />

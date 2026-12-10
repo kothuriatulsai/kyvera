@@ -36,6 +36,7 @@ export function ConfirmControl({ techPackId, code, versionNumber, onChanged }: C
       <ConfirmDialog
         open={confirming}
         title={`Confirm ${code} v${versionNumber}? Management will be asked to approve or reject it.`}
+        confirmLabel="Confirm"
         onConfirm={handleConfirm}
         onCancel={() => setConfirming(false)}
       />

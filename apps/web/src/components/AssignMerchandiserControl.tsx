@@ -115,6 +115,7 @@ export function AssignMerchandiserControl({ protoWork, onChanged }: AssignMercha
                   ? `Reassign ${protoWork.code} to ${merchandisers.find((m) => m.userId === merchandiserId)?.user.name ?? 'this merchandiser'}? This replaces the current assignment of ${protoWork.assignedMerchandiser?.name}.`
                   : `Assign ${merchandisers.find((m) => m.userId === merchandiserId)?.user.name ?? 'this merchandiser'} to ${protoWork.code}?`
               }
+              confirmLabel={protoWork.assignedMerchandiserId ? 'Reassign' : 'Assign'}
               onConfirm={handleConfirm}
               onCancel={() => setConfirming(false)}
             />

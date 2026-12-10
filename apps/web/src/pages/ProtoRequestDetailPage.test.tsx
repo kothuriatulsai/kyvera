@@ -315,7 +315,7 @@ describe('Assign manufacturer control', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Assign' }))
     const dialog = await screen.findByRole('dialog')
     expect(api.calls.some((c) => c.method === 'POST')).toBe(false) // still waiting on the confirm
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Assign' }))
 
     await vi.waitFor(() => {
       const call = api.calls.find((c) => c.path === '/proto-requests/proto1/manufacturer' && c.method === 'POST')
@@ -339,7 +339,7 @@ describe('Assign manufacturer control', () => {
     fireEvent.change(screen.getByLabelText('Manufacturer'), { target: { value: ACTIVE_MANUFACTURER.id } })
     fireEvent.click(screen.getByRole('button', { name: 'Assign' }))
     const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Assign' }))
 
     expect((await screen.findByRole('alert')).textContent).toBe('Manufacturer Acme Fabrication is deactivated')
   })
@@ -479,7 +479,7 @@ describe('Confirm control', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Proto Request' }))
     const dialog = await screen.findByRole('dialog')
     expect(api.calls.some((c) => c.method === 'POST')).toBe(false) // still waiting on the confirm
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm Proto Request' }))
 
     const link = await screen.findByRole('link', { name: 'View PW-000001' })
     expect(link.getAttribute('href')).toBe('/proto-work/pw1')
@@ -504,7 +504,7 @@ describe('Confirm control', () => {
     fireEvent.change(screen.getByLabelText('Agreed delivery date'), { target: { value: '2027-01-15' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Proto Request' }))
     const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm Proto Request' }))
 
     expect((await screen.findByRole('alert')).textContent).toBe('Already confirmed')
   })

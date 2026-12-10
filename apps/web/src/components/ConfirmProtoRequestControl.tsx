@@ -77,6 +77,7 @@ export function ConfirmProtoRequestControl({ protoRequestId, code, onChanged }: 
       <ConfirmDialog
         open={confirming}
         title={`Confirm ${code}? This creates a Proto Work with an agreed delivery date of ${formatDate(agreedDeliveryDate)} and releases it to the Work Queue.`}
+        confirmLabel="Confirm Proto Request"
         onConfirm={handleConfirm}
         onCancel={() => setConfirming(false)}
       />

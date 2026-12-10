@@ -255,7 +255,7 @@ describe('Assign/reassign merchandiser control', () => {
     fireEvent.change(screen.getByLabelText('Merchandiser'), { target: { value: SECOND_MERCHANDISER.id } })
     fireEvent.click(screen.getByRole('button', { name: 'Reassign' }))
     const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reassign' }))
 
     // Waits for the reloaded "Assigned to" fact to actually reflect the
     // reassignment, not just for the POST call to have fired - so the test
@@ -536,7 +536,7 @@ describe('Complete control', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mark complete' }))
     const dialog = await screen.findByRole('dialog')
     expect(api.calls.some((c) => c.method === 'POST')).toBe(false) // still waiting on the confirm
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Mark complete' }))
 
     await vi.waitFor(() => {
       expect(api.calls.some((c) => c.path === '/proto-work/pw1/complete' && c.method === 'POST')).toBe(true)
@@ -553,7 +553,7 @@ describe('Complete control', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Mark complete' }))
     const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Mark complete' }))
 
     expect((await screen.findByRole('alert')).textContent).toBe('Proto Work PW-000001 is already completed')
   })

@@ -97,7 +97,9 @@ export function DecisionControl({ techPackId, code, versionNumber, onDecided, on
             ? `Approve ${code} v${versionNumber}? This creates a Proto Request and starts Stage 4. Can't be undone.`
             : `Reject ${code} v${versionNumber}? This voids ${code} and starts a new Tech Pack under the same Project, using your notes as the reason. Can't be undone.`
         }
+        confirmLabel={decision === 'APPROVED' ? 'Approve' : 'Reject'}
         confirmDisabled={rejectingWithoutNotes}
+        danger={decision === 'REJECTED'}
         onConfirm={handleConfirm}
         onCancel={() => setConfirming(false)}
       >

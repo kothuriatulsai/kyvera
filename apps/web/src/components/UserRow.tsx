@@ -193,6 +193,7 @@ export function UserRow({ user, onChanged }: UserRowProps) {
         <ConfirmDialog
           open={confirmingReset}
           title={`Reset password for ${user.name}? Their current or temporary password will stop working and they'll be signed out everywhere.`}
+          confirmLabel="Reset password"
           onConfirm={handleConfirmReset}
           onCancel={() => setConfirmingReset(false)}
         />

@@ -143,7 +143,7 @@ describe('Assign control', () => {
     fireEvent.change(select, { target: { value: merchandiserUser.id } })
     fireEvent.click(screen.getByRole('button', { name: 'Assign' }))
     const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Assign' }))
 
     await screen.findByText('Nothing waiting. Proto Works appear here after PMO confirms a Proto Request.')
     const call = api.calls.find((c) => c.path === '/proto-work/pw1/assign' && c.method === 'POST')
@@ -162,7 +162,7 @@ describe('Assign control', () => {
     fireEvent.change(screen.getByLabelText('Merchandiser'), { target: { value: merchandiserUser.id } })
     fireEvent.click(screen.getByRole('button', { name: 'Assign' }))
     const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Assign' }))
 
     expect((await screen.findByRole('alert')).textContent).toBe('Only an active user can be assigned to a Proto Work')
   })
