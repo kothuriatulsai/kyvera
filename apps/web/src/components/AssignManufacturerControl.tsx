@@ -1,10 +1,10 @@
-import { useState, type FormEvent } from 'react'
+import { useState } from 'react'
 import type { ManufacturerMaster } from '@kyvera/shared-types'
 import { fetchManufacturers } from '../api/manufacturers'
-import { ApiError } from '../api/client'
 import { assignManufacturer } from '../api/protoRequests'
 import { useAsync } from '../hooks/useAsync'
 import { AsyncView } from './AsyncView'
+import { ConfirmDialog } from './ConfirmDialog'
 
 interface AssignManufacturerControlProps {
   protoRequestId: string
@@ -31,29 +31,22 @@ export function AssignManufacturerControl({
   const state = useAsync(() => fetchManufacturers())
   const [manufacturerId, setManufacturerId] = useState(current?.id ?? '')
   const [commercialNotes, setCommercialNotes] = useState(currentCommercialNotes ?? '')
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
 
-  const canSubmit = manufacturerId !== '' && !submitting
+  const canSubmit = manufacturerId !== ''
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
-    if (!canSubmit) return
-
-    setSubmitting(true)
-    setError(null)
+  async function handleConfirm() {
+    const trimmedNotes = commercialNotes.trim()
     try {
-      const trimmedNotes = commercialNotes.trim()
       await assignManufacturer(protoRequestId, {
         manufacturerId,
         ...(trimmedNotes !== '' ? { commercialNotes: trimmedNotes } : {}),
       })
+      setConfirming(false)
       await onChanged()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
       await onChanged()
-    } finally {
-      setSubmitting(false)
+      throw err
     }
   }
 
@@ -63,7 +56,7 @@ export function AssignManufacturerControl({
         manufacturers.length === 0 ? (
           <p className="muted">No active manufacturers yet - add one on the Manufacturers page.</p>
         ) : (
-          <form className="control" onSubmit={handleSubmit}>
+          <div className="control">
             <h3>{current ? 'Reassign manufacturer' : 'Assign manufacturer'}</h3>
             <label>
               Manufacturer
@@ -82,15 +75,20 @@ export function AssignManufacturerControl({
               Commercial notes <span className="muted">(optional)</span>
               <textarea rows={2} value={commercialNotes} onChange={(e) => setCommercialNotes(e.target.value)} />
             </label>
-            {error && (
-              <p role="alert" className="error">
-                {error}
-              </p>
-            )}
-            <button type="submit" disabled={!canSubmit}>
-              {submitting ? 'Saving…' : current ? 'Reassign' : 'Assign'}
+            <button type="button" disabled={!canSubmit} onClick={() => setConfirming(true)}>
+              {current ? 'Reassign' : 'Assign'}
             </button>
-          </form>
+            <ConfirmDialog
+              open={confirming}
+              title={
+                current
+                  ? `Reassign the manufacturer to ${manufacturers.find((m) => m.id === manufacturerId)?.name ?? 'this manufacturer'}? This replaces the current assignment of ${current.name}.`
+                  : `Assign ${manufacturers.find((m) => m.id === manufacturerId)?.name ?? 'this manufacturer'} as the manufacturer for this Proto Request?`
+              }
+              onConfirm={handleConfirm}
+              onCancel={() => setConfirming(false)}
+            />
+          </div>
         )
       }
     </AsyncView>

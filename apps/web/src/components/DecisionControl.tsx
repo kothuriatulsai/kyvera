@@ -1,7 +1,7 @@
-import { useState, type FormEvent } from 'react'
+import { useState } from 'react'
 import type { ApprovalDecision, DecideTechPackVersionResponse } from '@kyvera/shared-types'
-import { ApiError } from '../api/client'
 import { decideTechPackVersion } from '../api/techPacks'
+import { ConfirmDialog } from './ConfirmDialog'
 
 interface DecisionControlProps {
   techPackId: string
@@ -18,39 +18,38 @@ interface DecisionControlProps {
 }
 
 /** MANAGEMENT's Approve/Reject on the confirmed, latest version. Shown only
- * once Engineering has confirmed it - see lib/sopPermissions.ts's canDecide. */
+ * once Engineering has confirmed it - see lib/sopPermissions.ts's canDecide.
+ * N2: picking a decision just opens a ConfirmDialog - the notes field (its
+ * required-reason form when rejecting) lives inside that dialog, not the
+ * page, so the irreversible action and its justification are seen together. */
 export function DecisionControl({ techPackId, versionNumber, onDecided, onChanged }: DecisionControlProps) {
   const [decision, setDecision] = useState<ApprovalDecision | null>(null)
   const [notes, setNotes] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
 
   const trimmed = notes.trim()
   const rejectingWithoutNotes = decision === 'REJECTED' && trimmed === ''
-  const canSubmit = decision !== null && !rejectingWithoutNotes && !submitting
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
-    if (!canSubmit || decision === null) return
-
-    setSubmitting(true)
-    setError(null)
+  async function handleConfirm() {
+    if (decision === null) return
     try {
       const response = await decideTechPackVersion(techPackId, versionNumber, {
         decision,
         ...(trimmed !== '' ? { notes: trimmed } : {}),
       })
+      setConfirming(false)
       await onDecided(response)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
+      // A 409 usually means the TechPack's state changed underneath (a
+      // concurrent upload, say) - reload so the page reflects it, same as
+      // before this was wrapped in a ConfirmDialog.
       await onChanged()
-    } finally {
-      setSubmitting(false)
+      throw err
     }
   }
 
   return (
-    <form className="control" onSubmit={handleSubmit}>
+    <div className="control">
       <h3>Decision</h3>
       <p className="muted">Decides v{versionNumber}, now that Engineering has confirmed it.</p>
 
@@ -86,21 +85,29 @@ export function DecisionControl({ techPackId, versionNumber, onDecided, onChange
         </li>
       </ul>
 
-      <label>
-        Notes
-        <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
-      </label>
-      <p className="muted">Optional when approving. Required when rejecting.</p>
-
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-
-      <button type="submit" disabled={!canSubmit}>
+      <button type="button" disabled={decision === null} onClick={() => setConfirming(true)}>
         {decision === 'APPROVED' ? 'Approve' : decision === 'REJECTED' ? 'Reject' : 'Submit decision'}
       </button>
-    </form>
+
+      <ConfirmDialog
+        open={confirming}
+        title={
+          decision === 'APPROVED'
+            ? `Approve v${versionNumber}? This creates a Proto Request and can't be undone.`
+            : `Reject v${versionNumber}? This voids this Tech Pack and starts a new one under the same Project, and can't be undone.`
+        }
+        confirmDisabled={rejectingWithoutNotes}
+        onConfirm={handleConfirm}
+        onCancel={() => setConfirming(false)}
+      >
+        <label>
+          Notes
+          <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </label>
+        <p className="muted">
+          {decision === 'REJECTED' ? 'Required when rejecting.' : 'Optional when approving.'}
+        </p>
+      </ConfirmDialog>
+    </div>
   )
 }
