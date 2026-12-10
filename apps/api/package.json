@@ -16,7 +16,9 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "smoke:db:reset": "tsx scripts/smokeDb.ts reset",
+    "smoke:db:drop": "tsx scripts/smokeDb.ts drop"
   },
   "dependencies": {
     "@kyvera/shared-types": "^0.1.0",
