@@ -1,4 +1,4 @@
-import type { ProjectPhase, ProjectStatus } from '@kyvera/shared-types'
+import type { ProjectPhase, ProjectStatus, UserRole } from '@kyvera/shared-types'
 
 export function formatDate(iso: string | null): string {
   if (!iso) return '—'
@@ -26,4 +26,16 @@ export const PROJECT_PHASE_LABELS: Record<ProjectPhase, string> = {
 export const PROJECT_STATUS_LABELS: Record<ProjectStatus, string> = {
   ACTIVE: 'Active',
   COMPLETED: 'Completed',
+}
+
+/** Human-readable role names for the Users page's role picker - the raw
+ * `UserRole` values (`PRODUCT_DESIGNER`) are identifiers, not copy. */
+export const USER_ROLE_LABELS: Record<UserRole, string> = {
+  ADMIN: 'Admin',
+  FINANCE: 'Finance',
+  PMO: 'PMO',
+  PRODUCT_DESIGNER: 'Product Designer',
+  ENGINEERING: 'Engineering',
+  MANAGEMENT: 'Management',
+  MERCHANDISER: 'Merchandiser',
 }

@@ -1,4 +1,4 @@
-import type { UserSummary } from '@kyvera/shared-types'
+import type { ProjectMembership, UserSummary } from '@kyvera/shared-types'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { ALL_SESSIONS, adminSession, financeSession } from '../test/fixtures'
@@ -126,7 +126,7 @@ describe('Role control', () => {
 
     fireEvent.click(within(row).getByRole('button', { name: 'Change' }))
     expect(api.calls.some((c) => c.method === 'PATCH')).toBe(false) // still waiting on the confirm
-    expect(row.textContent).toMatch(/Change Fran Finance.s role to MANAGEMENT\?/)
+    expect(row.textContent).toMatch(/Change Fran Finance.s role to Management\?/)
 
     fireEvent.click(within(row).getByRole('button', { name: 'Confirm' }))
 
@@ -187,12 +187,18 @@ describe('Deactivate / reactivate controls', () => {
 })
 
 describe('Reset password control', () => {
-  it('reveals the generated temporary password, with no password input to fill in', async () => {
+  it('requires an explicit confirm, then reveals the generated password exactly once', async () => {
+    let user = FINANCE_USER
     const api = stubApi([
-      route('GET', '/users', { body: [FINANCE_USER] }),
-      route('POST', '/users/u-finance/reset-password', {
-        body: { user: { ...FINANCE_USER, mustChangePassword: true }, temporaryPassword: 'generated-abc123' },
-      }),
+      { method: 'GET', path: '/users', respond: () => ({ body: [user] }) },
+      {
+        method: 'POST',
+        path: '/users/u-finance/reset-password',
+        respond: () => {
+          user = { ...user, mustChangePassword: true }
+          return { body: { user, temporaryPassword: 'generated-abc123' } }
+        },
+      },
     ])
     renderApp('/users', { session: adminSession })
     await screen.findByText('Fran Finance')
@@ -201,12 +207,134 @@ describe('Reset password control', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset password' }))
 
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain(
+      "Reset password for Fran Finance? Their current or temporary password will stop working and they'll be signed out everywhere.",
+    )
+    expect(api.calls.some((c) => c.method === 'POST')).toBe(false) // still waiting on the confirm
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+
     await screen.findByText('generated-abc123')
     expect(api.calls.find((c) => c.method === 'POST' && c.path === '/users/u-finance/reset-password')).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: /Reset password for Fran Finance/ })).toBeNull()
+    await screen.findByText('Awaiting first login')
 
     fireEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(screen.queryByText('generated-abc123')).toBeNull()
     expect(screen.getByRole('button', { name: 'Reset password' })).toBeTruthy()
+  })
+
+  it('cancelling sends no request', async () => {
+    const api = stubApi([route('GET', '/users', { body: [FINANCE_USER] })])
+    renderApp('/users', { session: adminSession })
+    await screen.findByText('Fran Finance')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset password' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+})
+
+// N1: the "Show"/"Hide" toggle is now "Projects", opening the shared
+// Popover component (components/Popover.tsx) rather than an inline block.
+describe('Projects popover', () => {
+  const membership: ProjectMembership = {
+    id: 'm1',
+    projectId: 'p1',
+    project: { id: 'p1', code: 'PRJ-000001', name: 'Solar Lantern Proto' },
+    userId: 'u-finance',
+    addedById: 'u-admin',
+    addedAt: '2026-09-02T00:00:00.000Z',
+  }
+
+  it('opens the panel and lists the user\'s projects', async () => {
+    stubApi([
+      route('GET', '/users', { body: [FINANCE_USER] }),
+      route('GET', '/users/u-finance/projects', { body: [membership] }),
+    ])
+    renderApp('/users', { session: adminSession })
+    await screen.findByText('Fran Finance')
+
+    expect(screen.queryByText('PRJ-000001')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }))
+
+    await screen.findByText('PRJ-000001')
+  })
+
+  it('says so when the user has no projects', async () => {
+    stubApi([
+      route('GET', '/users', { body: [FINANCE_USER] }),
+      route('GET', '/users/u-finance/projects', { body: [] }),
+    ])
+    renderApp('/users', { session: adminSession })
+    await screen.findByText('Fran Finance')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }))
+
+    await screen.findByText('No projects')
+  })
+
+  it('surfaces the API error message', async () => {
+    stubApi([
+      route('GET', '/users', { body: [FINANCE_USER] }),
+      route('GET', '/users/u-finance/projects', { status: 500, body: { error: 'Something broke' } }),
+    ])
+    renderApp('/users', { session: adminSession })
+    await screen.findByText('Fran Finance')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }))
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Something broke')
+  })
+
+  it('closes on Escape, returning focus to the trigger, and refetches on reopen', async () => {
+    let calls = 0
+    stubApi([
+      route('GET', '/users', { body: [FINANCE_USER] }),
+      {
+        method: 'GET',
+        path: '/users/u-finance/projects',
+        respond: () => {
+          calls += 1
+          return { body: [membership] }
+        },
+      },
+    ])
+    renderApp('/users', { session: adminSession })
+    await screen.findByText('Fran Finance')
+
+    const trigger = screen.getByRole('button', { name: 'Projects' })
+    fireEvent.click(trigger)
+    await screen.findByText('PRJ-000001')
+    expect(calls).toBe(1)
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByText('PRJ-000001')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+
+    fireEvent.click(trigger)
+    await screen.findByText('PRJ-000001')
+    expect(calls).toBe(2)
+  })
+
+  it('closes on click-outside', async () => {
+    stubApi([
+      route('GET', '/users', { body: [FINANCE_USER] }),
+      route('GET', '/users/u-finance/projects', { body: [membership] }),
+    ])
+    renderApp('/users', { session: adminSession })
+    await screen.findByText('Fran Finance')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }))
+    await screen.findByText('PRJ-000001')
+
+    fireEvent.mouseDown(document.body)
+
+    expect(screen.queryByText('PRJ-000001')).toBeNull()
   })
 })
 
