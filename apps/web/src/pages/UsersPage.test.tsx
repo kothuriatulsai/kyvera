@@ -237,6 +237,16 @@ describe('Reset password control', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(api.calls.some((c) => c.method === 'POST')).toBe(false)
   })
+
+  it('is hidden on the signed-in admin\'s own row - they use /account instead (N3)', async () => {
+    stubApi([route('GET', '/users', { body: [ADMIN_USER, FINANCE_USER] })])
+    renderApp('/users', { session: adminSession })
+    const ownRow = (await screen.findByText('admin@kyvera.dev')).closest('tr')!
+    const otherRow = (await screen.findByText('Fran Finance')).closest('tr')!
+
+    expect(within(ownRow).queryByRole('button', { name: 'Reset password' })).toBeNull()
+    expect(within(otherRow).getByRole('button', { name: 'Reset password' })).toBeTruthy()
+  })
 })
 
 // N1: the "Show"/"Hide" toggle is now "Projects", opening the shared

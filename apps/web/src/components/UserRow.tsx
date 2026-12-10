@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { USER_ROLES, type ProjectMembership, type UserRole, type UserSummary } from '@kyvera/shared-types'
 import { ApiError } from '../api/client'
 import { changeUserRole, deactivateUser, fetchProjectsForUser, reactivateUser, resetPassword } from '../api/users'
+import { useAuth } from '../auth/useAuth'
 import { ConfirmDialog } from './ConfirmDialog'
 import { formatDate, USER_ROLE_LABELS } from '../lib/format'
 import { Popover } from './Popover'
@@ -15,6 +16,8 @@ interface UserRowProps {
 /** One row of the Users table, with its role/active/password controls. Every
  * action is admin-only server-side; this just gives the admin something to click. */
 export function UserRow({ user, onChanged }: UserRowProps) {
+  const { session } = useAuth()
+  const isSelf = session?.user.id === user.id
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -165,9 +168,14 @@ export function UserRow({ user, onChanged }: UserRowProps) {
             )}
           </div>
         </Popover>
-        <button type="button" disabled={busy} onClick={() => setConfirmingReset(true)}>
-          Reset password
-        </button>
+        {/* Hidden for the signed-in admin's own row, same as self-deactivation:
+            they change their own password via /account instead, which keeps
+            their session alive (N3) rather than signing them out everywhere. */}
+        {!isSelf && (
+          <button type="button" disabled={busy} onClick={() => setConfirmingReset(true)}>
+            Reset password
+          </button>
+        )}
         {user.isActive ? (
           <button type="button" disabled={busy} onClick={() => run(() => deactivateUser(user.id))}>
             Deactivate
