@@ -339,6 +339,35 @@ describe("POST /projects/:id/members/:userId/remove", () => {
 
       expect(res.status).toBe(204);
     });
+
+    // Found in code review: the count check used to run on the bare `prisma`
+    // client, before the later `$transaction` that deletes - two concurrent
+    // removals of two *different* PMOs could both read "2 active PMOs"
+    // before either DELETE committed, and both proceed, leaving zero. Fixed
+    // by locking the Project row inside the same transaction as the
+    // recheck, serializing the two requests. This test only reproduces the
+    // race reliably if the fix is in place; without it, both removals can
+    // race through concurrently and this would be flaky at best.
+    it("firing two concurrent removals of two different PMOs never leaves zero active PMOs", async () => {
+      const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+      const project = await createProject(pmo);
+      const { id: secondPmoId } = await createTestUser(app, "PMO");
+      await pmo.post(`/projects/${project.id}/members`).send({ userId: secondPmoId });
+
+      const [first, second] = await Promise.all([
+        pmo.post(`/projects/${project.id}/members/${pmoId}/remove`),
+        pmo.post(`/projects/${project.id}/members/${secondPmoId}/remove`),
+      ]);
+
+      const statuses = [first.status, second.status].sort();
+      expect(statuses).toEqual([204, 409]);
+
+      const remainingPmoIds = await prisma.projectMember.findMany({
+        where: { projectId: project.id, user: { role: "PMO", isActive: true } },
+        select: { userId: true },
+      });
+      expect(remainingPmoIds).toHaveLength(1);
+    });
   });
 });
 

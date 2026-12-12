@@ -171,11 +171,18 @@ async function assertNotResponsibleForUnfinishedWork(projectId: string, targetUs
 // likewise doesn't exempt ADMIN. Another PMO must be added first. Narrower
 // than (and built ahead of, same as N7 was) the system-wide deactivate/
 // role-change version of this rule, which N8 (#40) delivers.
-async function assertNotLastPmo(projectId: string, targetUserId: string) {
-  const target = await userRepository.findSafeById(targetUserId);
+//
+// Takes `tx`, not the bare `prisma` client, and must run after `removeMember`
+// locks the Project row - found in code review: without that lock, two
+// concurrent removals of two *different* PMOs on the same two-PMO Project
+// could both read "2 active PMOs" before either DELETE commits, and both
+// proceed, leaving zero. The lock serializes the two transactions so the
+// second one's count is re-read after the first's removal has landed.
+async function assertNotLastPmo(tx: Prisma.TransactionClient, projectId: string, targetUserId: string) {
+  const target = await userRepository.findSafeById(targetUserId, tx);
   if (!target || target.role !== "PMO" || !target.isActive) return;
 
-  const activePmoIds = await projectMemberRepository.findUserIdsByProjectAndRole(projectId, "PMO");
+  const activePmoIds = await projectMemberRepository.findUserIdsByProjectAndRole(projectId, "PMO", tx);
   if (activePmoIds.length <= 1) {
     throw new ConflictError(
       "Cannot remove this member - they are the only active PMO on this Project. Add another PMO first.",
@@ -191,11 +198,15 @@ export async function removeMember(actor: Actor, projectId: string, targetUserId
   }
 
   await assertNotResponsibleForUnfinishedWork(projectId, targetUserId);
-  await assertNotLastPmo(projectId, targetUserId);
 
   const project = await projectRepository.findCodeAndName(projectId);
 
   return prisma.$transaction(async (tx) => {
+    // Serializes concurrent removals on this same Project - same
+    // lock-then-recheck pattern techPackService.createTechPack already uses.
+    await projectRepository.lockById(projectId, tx);
+    await assertNotLastPmo(tx, projectId, targetUserId);
+
     await projectMemberRepository.remove(projectId, targetUserId, tx);
     await projectMemberRepository.createHistoryEntry(
       {
