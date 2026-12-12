@@ -90,9 +90,17 @@ export function complete(id: string, completedById: string, db: Db = prisma) {
 
 // ADR 0014, PMO's "assign to the work queue" task - PMO is see-all, so no
 // project scoping.
-export function findManyQueued(db: Db = prisma) {
+// ADR 0017: PMO's own task is project-scoped now, like every other
+// non-see-all role's (`projectIds` - null for a see-all actor). This is
+// also the function `GET /proto-work?status=QUEUED` uses, which stays
+// unscoped for a see-all caller (ADMIN/MANAGEMENT) - passing `null` there
+// preserves that.
+export function findManyQueued(projectIds: string[] | null = null, db: Db = prisma) {
   return db.protoWork.findMany({
-    where: { status: "QUEUED" },
+    where: {
+      status: "QUEUED",
+      ...(projectIds !== null ? { projectId: { in: projectIds } } : {}),
+    },
     // U3: ASSIGN_MERCHANDISER's own timestamp - when this Proto Work was
     // released to the Work Queue.
     select: { id: true, code: true, projectId: true, createdAt: true, project: { select: { code: true } } },

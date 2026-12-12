@@ -10,6 +10,10 @@ const users = [
   { email: "admin@kyvera.dev", name: "Alex Admin", role: "ADMIN" as const },
   { email: "finance@kyvera.dev", name: "Fran Finance", role: "FINANCE" as const },
   { email: "pmo@kyvera.dev", name: "Priya PMO", role: "PMO" as const },
+  // A second PMO, deliberately never a member of any seeded Project - ADR
+  // 0017's own proof that PMO is no longer see-all, same shape as
+  // designer2@ below (ADR 0013).
+  { email: "pmo2@kyvera.dev", name: "Priya PMO Two", role: "PMO" as const },
   { email: "designer@kyvera.dev", name: "Deepa Designer", role: "PRODUCT_DESIGNER" as const },
   // A second Product Designer, deliberately never a member of any seeded
   // Project - ADR 0013's smoke-test proof that a non-member really can't

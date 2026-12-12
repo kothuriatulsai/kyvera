@@ -58,15 +58,32 @@ describe("GET /projects/:id/members/candidates", () => {
     const { id: inactiveId } = await createTestUser(app, "FINANCE");
     await prisma.user.update({ where: { id: inactiveId }, data: { isActive: false } });
     const { id: managementId } = await createTestUser(app, "MANAGEMENT");
+    // ADR 0017: PMO is no longer see-all, so a second PMO is now a real
+    // candidate, not excluded alongside ADMIN/MANAGEMENT.
+    const { id: secondPmoId } = await createTestUser(app, "PMO");
 
     const res = await pmo.get(`/projects/${project.id}/members/candidates`);
 
     expect(res.status).toBe(200);
     const ids = res.body.map((u: { id: string }) => u.id);
     expect(ids).toContain(designerId);
+    expect(ids).toContain(secondPmoId);
     expect(ids).not.toContain(alreadyMemberId);
     expect(ids).not.toContain(inactiveId);
     expect(ids).not.toContain(managementId);
+  });
+
+  // ADR 0017: the candidates endpoint's own role gate (PMO/ADMIN) is
+  // unaffected, but PMO now also needs to be a member of this specific
+  // Project to use it - same as every other visibility.ts-gated action.
+  it("404s for a PMO who isn't a member of this Project", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const project = await createProject(pmo);
+    const { agent: otherPmo } = await createTestUser(app, "PMO");
+
+    const res = await otherPmo.get(`/projects/${project.id}/members/candidates`);
+
+    expect(res.status).toBe(404);
   });
 
   it.each(["FINANCE", "PRODUCT_DESIGNER", "ENGINEERING", "MANAGEMENT", "MERCHANDISER"] as UserRole[])(
@@ -143,7 +160,7 @@ describe("POST /projects/:id/members", () => {
     expect(res.status).toBe(400);
   });
 
-  it.each(["ADMIN", "PMO", "MANAGEMENT"] as UserRole[])(
+  it.each(["ADMIN", "MANAGEMENT"] as UserRole[])(
     "rejects %s - already sees every Project",
     async (role) => {
       const { agent: pmo } = await createTestUser(app, "PMO");
@@ -155,6 +172,19 @@ describe("POST /projects/:id/members", () => {
       expect(res.status).toBe(400);
     },
   );
+
+  // ADR 0017: PMO is no longer see-all, so a second PMO is now a real
+  // membership grant, not a no-op roster entry - any PMO/ADMIN member may
+  // add another.
+  it("accepts a second PMO as a member", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const project = await createProject(pmo);
+    const { id: secondPmoId } = await createTestUser(app, "PMO");
+
+    const res = await pmo.post(`/projects/${project.id}/members`).send({ userId: secondPmoId });
+
+    expect(res.status).toBe(201);
+  });
 
   it("rejects adding the same user twice", async () => {
     const { agent: pmo } = await createTestUser(app, "PMO");
@@ -248,6 +278,67 @@ describe("POST /projects/:id/members/:userId/remove", () => {
     await pmo.post(`/projects/${project.id}/members/${designerId}/remove`);
 
     expect((await designer.get(`/projects/${project.id}`)).status).toBe(404);
+  });
+
+  // ADR 0017: the last active PMO member of a Project can't be removed from
+  // it - the system-wide deactivate/role-change version of this rule is N8's
+  // (#40), not this one.
+  describe("ADR 0017: the last active PMO can't be removed", () => {
+    it("blocks the sole PMO from removing themselves", async () => {
+      const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+      const project = await createProject(pmo);
+
+      const res = await pmo.post(`/projects/${project.id}/members/${pmoId}/remove`);
+
+      expect(res.status).toBe(409);
+      expect(res.body.error).toMatch(/only active PMO/i);
+    });
+
+    it("blocks an ADMIN from removing the sole PMO too - no exemption", async () => {
+      const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+      const project = await createProject(pmo);
+      const { agent: admin } = await createTestUser(app, "ADMIN");
+
+      const res = await admin.post(`/projects/${project.id}/members/${pmoId}/remove`);
+
+      expect(res.status).toBe(409);
+    });
+
+    it("allows removing a second PMO, then blocks removing the one left", async () => {
+      const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+      const project = await createProject(pmo);
+      const { id: secondPmoId } = await createTestUser(app, "PMO");
+      await pmo.post(`/projects/${project.id}/members`).send({ userId: secondPmoId });
+
+      const firstRemoval = await pmo.post(`/projects/${project.id}/members/${secondPmoId}/remove`);
+      expect(firstRemoval.status).toBe(204);
+
+      const secondRemoval = await pmo.post(`/projects/${project.id}/members/${pmoId}/remove`);
+      expect(secondRemoval.status).toBe(409);
+    });
+
+    it("does not block removing a deactivated PMO - they weren't holding the count up", async () => {
+      const { agent: pmo } = await createTestUser(app, "PMO");
+      const project = await createProject(pmo);
+      const { id: secondPmoId } = await createTestUser(app, "PMO");
+      await pmo.post(`/projects/${project.id}/members`).send({ userId: secondPmoId });
+      await prisma.user.update({ where: { id: secondPmoId }, data: { isActive: false } });
+
+      const res = await pmo.post(`/projects/${project.id}/members/${secondPmoId}/remove`);
+
+      expect(res.status).toBe(204);
+    });
+
+    it("does not block removing a non-PMO member, even if PMO coverage is otherwise thin", async () => {
+      const { agent: pmo } = await createTestUser(app, "PMO");
+      const project = await createProject(pmo);
+      const { id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+      await pmo.post(`/projects/${project.id}/members`).send({ userId: designerId });
+
+      const res = await pmo.post(`/projects/${project.id}/members/${designerId}/remove`);
+
+      expect(res.status).toBe(204);
+    });
   });
 });
 

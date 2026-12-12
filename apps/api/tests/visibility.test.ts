@@ -19,8 +19,10 @@ const app = createApp();
  * per-role *shape* of a response lives, not just a yes/no.
  */
 
-const SEE_ALL: UserRole[] = ["ADMIN", "PMO", "MANAGEMENT"];
-const MEMBER_GATED: UserRole[] = ["PRODUCT_DESIGNER", "ENGINEERING", "FINANCE", "MERCHANDISER"];
+// ADR 0017: PMO moved from SEE_ALL to MEMBER_GATED - role still decides what
+// a PMO can do, membership now also decides where.
+const SEE_ALL: UserRole[] = ["ADMIN", "MANAGEMENT"];
+const MEMBER_GATED: UserRole[] = ["PRODUCT_DESIGNER", "ENGINEERING", "FINANCE", "MERCHANDISER", "PMO"];
 
 const createdProjectIds: string[] = [];
 const createdTechPackIds: string[] = [];

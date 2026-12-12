@@ -130,8 +130,13 @@ const pmoTaskSelect = {
   confirmedAt: true,
 } satisfies Prisma.ProtoRequestSelect;
 
-export function findManyForPmoTasks(db: Db = prisma) {
-  return db.protoRequest.findMany({ where: {}, select: pmoTaskSelect });
+// ADR 0017: PMO's own tasks are project-scoped now, like every other
+// non-see-all role's (`projectIds` - null for a see-all actor).
+export function findManyForPmoTasks(projectIds: string[] | null, db: Db = prisma) {
+  return db.protoRequest.findMany({
+    where: projectIds !== null ? { projectId: { in: projectIds } } : {},
+    select: pmoTaskSelect,
+  });
 }
 
 // ADR 0014, FINANCE tasks: same question, scoped to the Projects this actor

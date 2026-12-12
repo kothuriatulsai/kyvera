@@ -37,22 +37,43 @@ export function findCodeAndName(id: string, db: Db = prisma) {
 
 // ADR 0014: PMO's "Waiting for design" task - every Project (PMO is
 // see-all) that has never had a TechPack created on it at all.
-export function findManyWithoutTechPacks(db: Db = prisma) {
+// ADR 0017: PMO's own tasks are project-scoped now, like every other
+// non-see-all role's (`projectIds` - null for a see-all actor, i.e. ADMIN
+// calling this for its own ADD_PMO-adjacent bookkeeping, if ever).
+export function findManyWithoutTechPacks(projectIds: string[] | null, db: Db = prisma) {
   return db.project.findMany({
-    where: { techPacks: { none: {} } },
+    where: {
+      techPacks: { none: {} },
+      ...(projectIds !== null ? { id: { in: projectIds } } : {}),
+    },
     select: { id: true, code: true, name: true, createdAt: true },
     orderBy: { createdAt: "desc" },
   });
 }
 
-// PMO's "Add a Product Designer" task - every Project (PMO is see-all, same
-// as findManyWithoutTechPacks above) with no active PRODUCT_DESIGNER
+// PMO's "Add a Product Designer" task - every Project *this PMO is a member
+// of* (ADR 0017 - PMO is no longer see-all) with no active PRODUCT_DESIGNER
 // member. Independent of Tech Pack state on purpose: a Project can already
 // have an active Tech Pack and still need this, if its only designer was
 // removed or deactivated since.
-export function findManyWithoutActiveDesigner(db: Db = prisma) {
+export function findManyWithoutActiveDesigner(projectIds: string[] | null, db: Db = prisma) {
   return db.project.findMany({
-    where: { members: { none: { user: { role: "PRODUCT_DESIGNER", isActive: true } } } },
+    where: {
+      members: { none: { user: { role: "PRODUCT_DESIGNER", isActive: true } } },
+      ...(projectIds !== null ? { id: { in: projectIds } } : {}),
+    },
+    select: { id: true, code: true, name: true, createdAt: true },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
+// ADR 0017 point 7: ADMIN's safety-net task - every Project with no active
+// PMO member at all. Always unscoped (`null`) - only ADMIN (see-all) calls
+// this, and the whole point is to catch a Project nobody with PMO
+// visibility can even see is missing one.
+export function findManyWithoutActivePmo(db: Db = prisma) {
+  return db.project.findMany({
+    where: { members: { none: { user: { role: "PMO", isActive: true } } } },
     select: { id: true, code: true, name: true, createdAt: true },
     orderBy: { createdAt: "desc" },
   });
