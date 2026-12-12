@@ -8,6 +8,10 @@ const PASSWORD = process.env.E2E_PMO_PASSWORD ?? 'kyvera-dev-password'
 // designer2@ is seeded deliberately never a member of anything (ADR 0013).
 const DESIGNER2_EMAIL = process.env.E2E_DESIGNER2_EMAIL ?? 'designer2@kyvera.dev'
 const DESIGNER2_PASSWORD = process.env.E2E_DESIGNER2_PASSWORD ?? 'kyvera-dev-password'
+// pmo2@ is seeded deliberately never a member of anything (ADR 0017's own
+// version of designer2@'s proof - PMO is no longer see-all either).
+const PMO2_EMAIL = process.env.E2E_PMO2_EMAIL ?? 'pmo2@kyvera.dev'
+const PMO2_PASSWORD = process.env.E2E_PMO2_PASSWORD ?? 'kyvera-dev-password'
 
 // The rest of Slice B's Stage 3->5 happy path needs one seeded user per role
 // it touches, same indirection as above (CI overrides the password; the
@@ -122,7 +126,8 @@ test('a Project is invisible to a Product Designer who is not a member (ADR 0013
   await page.getByRole('button', { name: 'Log out' }).click()
 
   // designer2@ was never added as a member - PMO creating it doesn't change
-  // that; only the creating PMO (and ADMIN/MANAGEMENT, see-all roles) can see it.
+  // that; only the creating PMO (and ADMIN/MANAGEMENT, see-all roles - ADR
+  // 0017 moved PMO itself off this list) can see it.
   await page.getByLabel('Email').fill(DESIGNER2_EMAIL)
   await page.getByLabel('Password').fill(DESIGNER2_PASSWORD)
   await page.getByRole('button', { name: 'Log in' }).click()
@@ -132,6 +137,83 @@ test('a Project is invisible to a Product Designer who is not a member (ADR 0013
   await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible()
 
   await expect(page.getByText(projectName)).not.toBeVisible()
+})
+
+test('ADR 0017: PMO is project-scoped - pmo2@ is invisible until added, then the last PMO cannot be removed', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await logIn(page, EMAIL, PASSWORD)
+
+  const projectName = `A1 Smoke ${Date.now()}`
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.getByLabel('Name').fill(projectName)
+  await page.getByLabel('Product').fill('Widget')
+  await page.getByRole('button', { name: 'Create project' }).click()
+  await expect(page.getByRole('heading', { name: projectName })).toBeVisible()
+  const projectCode = (await page.locator('dt:text-is("Code") + dd').innerText()).trim()
+
+  // pmo@ has a real task on this brand-new Project (no Tech Pack and no
+  // designer member yet) - the thing pmo2@ must *not* see below.
+  await page.getByRole('link', { name: 'My tasks' }).click()
+  await expect(page.getByText(projectCode, { exact: false })).toBeVisible()
+
+  await logOut(page)
+
+  // pmo2@ was never added as a member - sole creation by pmo@ doesn't
+  // change that, same as any other non-see-all role (ADR 0013/0017).
+  await logIn(page, PMO2_EMAIL, PMO2_PASSWORD)
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible()
+  await expect(page.getByText(projectName)).not.toBeVisible()
+  // "My tasks" is scoped the same way - pmo@'s own task above never appears.
+  await page.getByRole('link', { name: 'My tasks' }).click()
+  await expect(page.getByText(projectCode, { exact: false })).not.toBeVisible()
+
+  await logOut(page)
+
+  // pmo@ adds pmo2@ as a second PMO member.
+  await logIn(page, EMAIL, PASSWORD)
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.locator('tr', { hasText: projectName }).getByRole('link').first().click()
+  await addProjectMember(page, 'Priya PMO Two (pmo)')
+  const removeButtons = page.getByRole('button', { name: 'Remove' })
+  await expect(removeButtons).toHaveCount(2)
+  // Two active PMOs now - either one's Remove button is enabled.
+  for (const button of await removeButtons.all()) {
+    await expect(button).toBeEnabled()
+  }
+
+  await logOut(page)
+
+  // pmo2@ now sees and can open the same Project.
+  await logIn(page, PMO2_EMAIL, PMO2_PASSWORD)
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await expect(page.getByText(projectName)).toBeVisible()
+  await page.locator('tr', { hasText: projectName }).getByRole('link').first().click()
+  await expect(page.getByRole('heading', { name: projectName })).toBeVisible()
+
+  await logOut(page)
+
+  // pmo@ leaves - allowed, since pmo2@ remains.
+  await logIn(page, EMAIL, PASSWORD)
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.locator('tr', { hasText: projectName }).getByRole('link').first().click()
+  // Anchored so "Priya PMO Two" never also matches "Priya PMO".
+  const pmoRow = page.getByRole('list').locator('li', { hasText: /^Priya PMO \(pmo\)/ })
+  await pmoRow.getByRole('button', { name: 'Remove' }).click()
+  await expect(pmoRow).toHaveCount(0)
+
+  await logOut(page)
+
+  // pmo2@ is now the sole PMO - blocked from removing themselves, with an
+  // explanation, not a silent disable.
+  await logIn(page, PMO2_EMAIL, PMO2_PASSWORD)
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.locator('tr', { hasText: projectName }).getByRole('link').first().click()
+  const pmo2Row = page.getByRole('list').locator('li', { hasText: /^Priya PMO Two \(pmo\)/ })
+  await expect(pmo2Row.getByRole('button', { name: 'Remove' })).toBeDisabled()
+  await expect(pmo2Row).toContainText('The only PMO on this Project - add another PMO first.')
 })
 
 test('Stage 3->5 happy path: Tech Pack through to a completed Proto Work, with a second Merchandiser read-only', async ({
