@@ -28,7 +28,9 @@ import type { Actor } from "./tokenService";
 // Bypass Layer A entirely - every Project, unconditionally. Exported for the
 // membership-candidates listing (projectService.listMembershipCandidates) -
 // adding one of these roles as a member would be a no-op roster entry.
-export const SEE_ALL_ROLES: readonly UserRole[] = ["ADMIN", "PMO", "MANAGEMENT"];
+// ADR 0017: PMO is no longer see-all - role decides what a PMO can do,
+// membership now also decides where.
+export const SEE_ALL_ROLES: readonly UserRole[] = ["ADMIN", "MANAGEMENT"];
 
 export function canSeeAllProjects(role: UserRole): boolean {
   return SEE_ALL_ROLES.includes(role);

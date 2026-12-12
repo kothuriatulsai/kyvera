@@ -227,7 +227,7 @@ export async function completeProtoWork(actor: Actor, protoWorkId: string) {
 
     await protoWorkRepository.complete(protoWorkId, actor.id, tx);
 
-    await notificationService.notifyProtoWorkCompleted(tx, actor, protoWorkId, protoWork.code);
+    await notificationService.notifyProtoWorkCompleted(tx, actor, protoWorkId, protoWork.code, protoWork.projectId);
 
     return protoWorkRepository.findById(protoWorkId, tx);
   });

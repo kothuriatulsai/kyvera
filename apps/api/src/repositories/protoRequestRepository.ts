@@ -112,7 +112,8 @@ export function confirm(
 
 // ADR 0014, PMO tasks: every field `taskService.pmoTasks` needs to decide
 // "assign a manufacturer" / "confirm" / "assign to the work queue" without
-// loading the full detail include. PMO is see-all, so no project scoping.
+// loading the full detail include. ADR 0017: PMO is no longer see-all -
+// `findManyForPmoTasks` below project-scopes the query this select backs.
 const pmoTaskSelect = {
   id: true,
   code: true,
@@ -130,8 +131,13 @@ const pmoTaskSelect = {
   confirmedAt: true,
 } satisfies Prisma.ProtoRequestSelect;
 
-export function findManyForPmoTasks(db: Db = prisma) {
-  return db.protoRequest.findMany({ where: {}, select: pmoTaskSelect });
+// ADR 0017: PMO's own tasks are project-scoped now, like every other
+// non-see-all role's (`projectIds` - null for a see-all actor).
+export function findManyForPmoTasks(projectIds: string[] | null, db: Db = prisma) {
+  return db.protoRequest.findMany({
+    where: projectIds !== null ? { projectId: { in: projectIds } } : {},
+    select: pmoTaskSelect,
+  });
 }
 
 // ADR 0014, FINANCE tasks: same question, scoped to the Projects this actor

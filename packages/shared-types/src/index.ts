@@ -121,6 +121,8 @@ export interface CreateProjectRequest {
   name: string;
   productName: string;
   productCategory?: string;
+  /** ADR 0017: required when the creating user is ADMIN; ignored for PMO. */
+  pmoUserId?: string;
 }
 
 /**
@@ -596,6 +598,10 @@ export const TASK_TYPES = [
   // CREATE_TECH_PACK/WAITING_FOR_DESIGN, which are both about Tech Pack
   // state, not membership.
   "ADD_PRODUCT_DESIGNER",
+  // ADR 0017: ADMIN-only safety net - a Project with no active PMO member at
+  // all (a migration leftover, or a gap before N8's deactivate/role-change
+  // guard lands). Not the primary mechanism - see the ADR.
+  "ADD_PMO",
 ] as const;
 export type TaskType = (typeof TASK_TYPES)[number];
 

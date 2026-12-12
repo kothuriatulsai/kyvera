@@ -37,11 +37,15 @@ export function findProjectsForUser(userId: string, db: Db = prisma) {
 }
 
 // ADR 0014: recipient resolution for a Project-scoped notification - every
-// member of this Project whose role matches, regardless of how they became
-// visible to it (membership is the only route for a non-see-all role).
+// *active* member of this Project whose role matches, regardless of how they
+// became visible to it (membership is the only route for a non-see-all
+// role). Also ADR 0017's last-PMO-removal guard reuses this for its count -
+// both need the same "active" filter, so one fix covers both. Previously
+// missing `isActive` entirely - a deactivated member kept getting notified,
+// independent of ADR 0017; found while widening this for PMO.
 export function findUserIdsByProjectAndRole(projectId: string, role: UserRole, db: Db = prisma) {
   return db.projectMember.findMany({
-    where: { projectId, user: { role } },
+    where: { projectId, user: { role, isActive: true } },
     select: { userId: true },
   });
 }

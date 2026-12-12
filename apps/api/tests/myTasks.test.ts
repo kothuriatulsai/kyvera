@@ -489,3 +489,50 @@ describe("GET /me/tasks - Slice B (ADR 0015)", () => {
     expect((await tasksFor(merchandiser)).filter((t) => t.protoWorkId === protoWorkId)).toEqual([]);
   });
 });
+
+describe("GET /me/tasks - ADR 0017: PMO is project-scoped, ADMIN gets the ADD_PMO safety net", () => {
+  it("a PMO who is not a member of a Project sees none of its tasks", async () => {
+    const { agent: owner } = await createTestUser(app, "PMO");
+    const { agent: outsider } = await createTestUser(app, "PMO");
+    const project = await createProject(owner);
+
+    const ownerTypes = (await tasksFor(owner)).filter((t) => t.projectId === project.id).map((t) => t.type);
+    expect(ownerTypes.length).toBeGreaterThan(0);
+
+    const outsiderTasks = (await tasksFor(outsider)).filter((t) => t.projectId === project.id);
+    expect(outsiderTasks).toEqual([]);
+  });
+
+  it("a PMO added as a member picks up that Project's tasks immediately", async () => {
+    const { agent: owner } = await createTestUser(app, "PMO");
+    const { agent: second, id: secondId } = await createTestUser(app, "PMO");
+    const project = await createProject(owner);
+    expect((await tasksFor(second)).filter((t) => t.projectId === project.id)).toEqual([]);
+
+    await addMember(project.id, secondId);
+
+    const secondTypes = (await tasksFor(second)).filter((t) => t.projectId === project.id).map((t) => t.type);
+    expect(secondTypes).toContain("WAITING_FOR_DESIGN");
+  });
+
+  it("ADMIN sees 'Add a PMO' for a Project with no active PMO member, clearing once one is added", async () => {
+    const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const { id: secondPmoId } = await createTestUser(app, "PMO");
+    const project = await createProject(pmo);
+    expect((await tasksFor(admin)).some((t) => t.type === "ADD_PMO" && t.projectId === project.id)).toBe(false);
+
+    // Leaves the Project with zero active PMO members directly, bypassing
+    // removeMember's own last-PMO guard (that guard is about *membership*
+    // removal; deactivation itself is the gap point 5 of the ADR defers to
+    // N8 - this task is the safety net for exactly that gap).
+    await prisma.user.update({ where: { id: pmoId }, data: { isActive: false } });
+
+    const types = (await tasksFor(admin)).filter((t) => t.projectId === project.id).map((t) => t.type);
+    expect(types).toContain("ADD_PMO");
+
+    await addMember(project.id, secondPmoId);
+    const afterTypes = (await tasksFor(admin)).filter((t) => t.projectId === project.id).map((t) => t.type);
+    expect(afterTypes).not.toContain("ADD_PMO");
+  });
+});

@@ -152,7 +152,7 @@ export async function uploadPo(actor: Actor, protoRequestId: string, file: Uploa
         tx,
       );
 
-      await notificationService.notifyPoUploaded(tx, actor, protoRequestId, protoRequest.code);
+      await notificationService.notifyPoUploaded(tx, actor, protoRequestId, protoRequest.code, protoRequest.projectId);
 
       return protoRequestRepository.findById(protoRequestId, tx);
     });
@@ -222,7 +222,7 @@ export async function confirmProtoRequest(
       tx,
     );
 
-    await notificationService.notifyProtoWorkQueued(tx, actor, protoWork.id, protoWork.code);
+    await notificationService.notifyProtoWorkQueued(tx, actor, protoWork.id, protoWork.code, protoRequest.projectId);
 
     return protoRequestRepository.findById(protoRequestId, tx);
   });

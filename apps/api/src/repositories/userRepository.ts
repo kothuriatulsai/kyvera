@@ -83,8 +83,9 @@ export function countActiveAdmins(db: Db = prisma) {
 }
 
 // ADR 0014: recipient resolution for a notification whose role sees every
-// Project regardless of membership (MANAGEMENT, PMO) - "everyone who can
-// see this" is just every active user of that role, not a membership query.
+// Project regardless of membership (MANAGEMENT only, since ADR 0017 moved
+// PMO off this list) - "everyone who can see this" is just every active
+// user of that role, not a membership query.
 export function findActiveIdsByRole(role: UserRole, db: Db = prisma) {
   return db.user.findMany({ where: { role, isActive: true }, select: { id: true } });
 }

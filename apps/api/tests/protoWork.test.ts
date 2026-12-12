@@ -262,13 +262,19 @@ describe("POST /proto-requests/:id/confirm (Stage 4, step 19)", () => {
     expect(res.body.error).toMatch(/future/);
   });
 
-  it("confirms, creates a queued ProtoWork, and notifies every other active PMO (not the confirming actor)", async () => {
+  it("confirms, creates a queued ProtoWork, and notifies every other active PMO member (not the confirming actor)", async () => {
     // A second PMO, created before confirming, so the one notification it
     // does or doesn't get is purely about this confirm, not a stray earlier
-    // broadcast (PMO is see-all, so it needs no Project membership).
+    // broadcast. ADR 0017: PMO's own recipients are project-scoped now, so
+    // this one must be a member too, unlike before.
     const { id: otherPmoId } = await createTestUser(app, "PMO");
-
-    const { pmoId } = await setUpQueuedProtoWork();
+    const fixture = await setUpApprovedProtoRequest();
+    await addMember(fixture.project.id, otherPmoId);
+    expect((await assignManufacturer(fixture.pmo, fixture.protoRequestId, fixture.manufacturerId)).status).toBe(201);
+    expect((await uploadPo(fixture.finance, fixture.protoRequestId)).status).toBe(201);
+    const confirmed = await confirmProtoRequest(fixture.pmo, fixture.protoRequestId);
+    expect(confirmed.status).toBe(201);
+    const { pmoId } = fixture;
 
     expect((await notificationsFor(otherPmoId)).filter((n) => n.type === "PROTO_WORK_QUEUED")).toHaveLength(1);
     // The confirming PMO is the actor - never notified of their own action.
