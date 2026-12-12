@@ -1,5 +1,5 @@
 import type { Project } from '@kyvera/shared-types'
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { ALL_SESSIONS, adminSession, pmoSession } from '../test/fixtures'
 import { route, stubApi } from '../test/mockApi'
@@ -59,7 +59,13 @@ describe('GET /projects', () => {
   })
 
   it('surfaces the API error message when the list request fails', async () => {
-    stubApi([route('GET', '/projects', { status: 500, body: { error: 'Something broke' } })])
+    stubApi([
+      route('GET', '/projects', { status: 500, body: { error: 'Something broke' } }),
+      // ADMIN also renders NewProjectForm's own initial-PMO picker (ADR
+      // 0017), which fetches this - stubbed so its own unrelated alert
+      // doesn't make `findByRole('alert')` ambiguous here.
+      route('GET', '/users', { body: [] }),
+    ])
     renderApp('/projects', { session: adminSession })
 
     expect((await screen.findByRole('alert')).textContent).toBe('Something broke')
@@ -69,7 +75,7 @@ describe('GET /projects', () => {
 describe('New project form', () => {
   it.each(['PMO', 'ADMIN'] as const)('is shown to %s', async (role) => {
     const session = role === 'PMO' ? pmoSession : adminSession
-    stubApi([route('GET', '/projects', { body: [] })])
+    stubApi([route('GET', '/projects', { body: [] }), route('GET', '/users', { body: [] })])
     renderApp('/projects', { session })
 
     await screen.findByText('No projects yet.')
@@ -182,5 +188,81 @@ describe('New project form', () => {
     expect(busy.disabled).toBe(true)
 
     await screen.findByRole('heading', { name: 'Solar Lantern Proto' }) // let it settle before the next test
+  })
+
+  describe('ADR 0017: ADMIN must choose an initial PMO', () => {
+    const PMO_USER = {
+      id: 'u-pmo',
+      name: 'Priya PMO',
+      email: 'pmo@kyvera.dev',
+      role: 'PMO' as const,
+      isActive: true,
+      mustChangePassword: false,
+      createdAt: '2026-09-01T00:00:00.000Z',
+    }
+    const INACTIVE_PMO = { ...PMO_USER, id: 'u-pmo-inactive', name: 'Inactive PMO', isActive: false }
+    const DESIGNER_USER = { ...PMO_USER, id: 'u-designer', name: 'Deepa Designer', role: 'PRODUCT_DESIGNER' as const }
+
+    it('is not shown to a PMO creator', async () => {
+      stubApi([route('GET', '/projects', { body: [] })])
+      renderApp('/projects', { session: pmoSession })
+
+      await screen.findByText('No projects yet.')
+      expect(screen.queryByLabelText('Initial PMO')).toBeNull()
+    })
+
+    it('is required for ADMIN, offering only active PMO users', async () => {
+      stubApi([
+        route('GET', '/projects', { body: [] }),
+        route('GET', '/users', { body: [PMO_USER, INACTIVE_PMO, DESIGNER_USER] }),
+      ])
+      renderApp('/projects', { session: adminSession })
+      await screen.findByText('No projects yet.')
+
+      const select = await screen.findByLabelText('Initial PMO')
+      expect(within(select).getByText('Priya PMO')).toBeTruthy()
+      expect(within(select).queryByText('Inactive PMO')).toBeNull()
+      expect(within(select).queryByText('Deepa Designer')).toBeNull()
+
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Name' } })
+      fireEvent.change(screen.getByLabelText('Product'), { target: { value: 'Product' } })
+      const submit = screen.getByRole('button', { name: 'Create project' }) as HTMLButtonElement
+      expect(submit.disabled).toBe(true) // no PMO picked yet
+
+      fireEvent.change(select, { target: { value: PMO_USER.id } })
+      expect(submit.disabled).toBe(false)
+    })
+
+    it('says so when there are no active PMO users to pick', async () => {
+      stubApi([route('GET', '/projects', { body: [] }), route('GET', '/users', { body: [INACTIVE_PMO] })])
+      renderApp('/projects', { session: adminSession })
+      await screen.findByText('No projects yet.')
+
+      await screen.findByText('No active PMO users yet - create one on the Users page first.')
+      expect(screen.queryByLabelText('Initial PMO')).toBeNull()
+    })
+
+    it('includes pmoUserId when ADMIN submits', async () => {
+      const api = stubApi([
+        route('GET', '/projects', { body: [] }),
+        route('GET', '/users', { body: [PMO_USER] }),
+        route('POST', '/projects', { status: 201, body: PROTO_PROJECT }),
+        ...detailRoutes,
+      ])
+      renderApp('/projects', { session: adminSession })
+      await screen.findByText('No projects yet.')
+
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Name' } })
+      fireEvent.change(screen.getByLabelText('Product'), { target: { value: 'Product' } })
+      fireEvent.change(await screen.findByLabelText('Initial PMO'), { target: { value: PMO_USER.id } })
+      fireEvent.click(screen.getByRole('button', { name: 'Create project' }))
+
+      await screen.findByRole('heading', { name: 'Solar Lantern Proto' })
+      expect(api.calls.find((c) => c.path === '/projects' && c.method === 'POST')?.body).toEqual({
+        name: 'Name',
+        productName: 'Product',
+        pmoUserId: PMO_USER.id,
+      })
+    })
   })
 })

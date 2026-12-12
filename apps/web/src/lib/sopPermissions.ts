@@ -27,14 +27,14 @@ export function canManageMembers(role: UserRole): boolean {
   return role === 'PMO' || role === 'ADMIN'
 }
 
-/** Mirrors `visibility.ts`'s `SEE_ALL_ROLES` (API) - ADMIN/PMO/MANAGEMENT
+/** Mirrors `visibility.ts`'s `SEE_ALL_ROLES` (API) - ADMIN/MANAGEMENT
  * already see every Project regardless of membership, so removing their
  * membership row wouldn't change anything they can see or do. "Remove" is
  * hidden for them rather than offered as a button that appears to work but
- * accomplishes nothing (B4 stopgap - PMO's own entry here comes back out
- * once A1 makes PMO project-scoped; ADMIN/MANAGEMENT stay see-all for good,
- * so theirs doesn't). */
-const SEE_ALL_ROLES: readonly UserRole[] = ['ADMIN', 'PMO', 'MANAGEMENT']
+ * accomplishes nothing. ADR 0017: PMO's own entry here came back out - PMO
+ * is project-scoped now, so removing one is a real visibility change (and
+ * may be blocked by the last-PMO guard - see ProjectTeam's own check). */
+const SEE_ALL_ROLES: readonly UserRole[] = ['ADMIN', 'MANAGEMENT']
 
 export function canBeRemovedFromProject(role: UserRole): boolean {
   return !SEE_ALL_ROLES.includes(role)

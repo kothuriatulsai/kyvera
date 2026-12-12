@@ -555,25 +555,65 @@ describe('Team section', () => {
     expect(screen.getByText('Deepa Designer')).toBeTruthy()
   })
 
-  // B4 (bug): PMO is a see-all role (ADR 0013) - removing a PMO's
-  // membership row doesn't change what they can see or do, so the button
-  // must not be offered at all, even to a viewer who otherwise canManage.
-  // Stopgap until A1 (ADR 0017) makes PMO project-scoped.
-  it('shows no Remove button for a PMO member, even to a PMO/ADMIN viewer who can manage others', async () => {
-    const pmoMember = { ...member, userId: 'u-pmo2', user: { ...pmoUser, id: 'u-pmo2', name: 'Second PMO' } }
+  // ADR 0017: PMO is project-scoped now, so a PMO's own membership row is a
+  // real visibility grant - removing it is offered like any other member,
+  // as long as another active PMO remains on the Project.
+  it('allows removing a PMO member when another active PMO is still on the Project', async () => {
+    const viewerPmoMember = {
+      id: 'm2',
+      projectId: 'p1',
+      userId: pmoUser.id,
+      user: pmoUser,
+      addedById: pmoUser.id,
+      addedBy: pmoUser,
+      addedAt: '2026-09-02T00:00:00.000Z',
+    }
+    const secondPmoMember = { ...viewerPmoMember, id: 'm3', userId: 'u-pmo2', user: { ...pmoUser, id: 'u-pmo2', name: 'Second PMO' } }
     stubApi([
       route('GET', PROJECT, { body: protoProject }),
       route('GET', /^\/tech-packs$/, { body: [] }),
       route('GET', /^\/proto-requests$/, { body: [] }),
-      route('GET', `${PROJECT}/members`, { body: [member, pmoMember] }),
+      route('GET', `${PROJECT}/members`, { body: [member, viewerPmoMember, secondPmoMember] }),
     ])
     renderApp(PROJECT, { session: pmoSession })
 
     await screen.findByText('Second PMO')
-    // The PRODUCT_DESIGNER member is still removable by this PMO viewer...
-    expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(1)
-    // ...but the row naming "Second PMO" has no such button next to it.
+    // The PRODUCT_DESIGNER and both PMOs are removable - two active PMOs
+    // means removing either still leaves one.
+    expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(3)
     const pmoRow = screen.getByText('Second PMO').closest('li')!
-    expect(within(pmoRow).queryByRole('button', { name: 'Remove' })).toBeNull()
+    expect((within(pmoRow).getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  // ADR 0017: the last active PMO member can't be removed - disabled with an
+  // explanation, not just silently absent, so it's clear *why* rather than
+  // looking like a role this viewer simply can't manage.
+  it('disables Remove and explains why for the sole active PMO member', async () => {
+    const solePmoMember = {
+      id: 'm2',
+      projectId: 'p1',
+      userId: pmoUser.id,
+      user: pmoUser,
+      addedById: pmoUser.id,
+      addedBy: pmoUser,
+      addedAt: '2026-09-02T00:00:00.000Z',
+    }
+    stubApi([
+      route('GET', PROJECT, { body: protoProject }),
+      route('GET', /^\/tech-packs$/, { body: [] }),
+      route('GET', /^\/proto-requests$/, { body: [] }),
+      route('GET', `${PROJECT}/members`, { body: [member, solePmoMember] }),
+    ])
+    renderApp(PROJECT, { session: pmoSession })
+
+    // Waits on the *other* member's name, not pmoUser's own - the signed-in
+    // pmoSession user's name is also in the header, present before the
+    // member list itself has loaded, which would resolve a wait on it too
+    // early.
+    await screen.findByText('Deepa Designer')
+    const list = screen.getByRole('list')
+    const pmoRow = within(list).getByText(pmoUser.name).closest('li')!
+    expect((within(pmoRow).getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(pmoRow.textContent).toContain('The only PMO on this Project - add another PMO first.')
   })
 })
