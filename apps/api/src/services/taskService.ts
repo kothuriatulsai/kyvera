@@ -149,12 +149,13 @@ async function managementTasks(): Promise<Task[]> {
 // design" one: a ProtoRequest with no manufacturer yet, one that's ready to
 // confirm (manufacturer + PO, not yet confirmed), and a ProtoWork still
 // sitting in the Work Queue. "Add a Product Designer" is a fifth, added
-// while fixing B1 - PMO is see-all, so none of this needs project scoping,
-// same as the existing "waiting for design" task below.
-async function pmoTasks(): Promise<Task[]> {
+// while fixing B1. ADR 0017: PMO is no longer see-all, so every one of these
+// is now scoped to the Projects this PMO is actually a member of.
+async function pmoTasks(actor: Actor): Promise<Task[]> {
+  const visibleIds = await visibility.visibleProjectIds(actor);
   const [projectsWithoutTechPack, projectsWithoutDesigner] = await Promise.all([
-    projectRepository.findManyWithoutTechPacks(),
-    projectRepository.findManyWithoutActiveDesigner(),
+    projectRepository.findManyWithoutTechPacks(visibleIds),
+    projectRepository.findManyWithoutActiveDesigner(visibleIds),
   ]);
   const tasks: Task[] = projectsWithoutTechPack.map((project) => ({
     type: "WAITING_FOR_DESIGN",
@@ -178,7 +179,7 @@ async function pmoTasks(): Promise<Task[]> {
     });
   }
 
-  const protoRequests = await protoRequestRepository.findManyForPmoTasks();
+  const protoRequests = await protoRequestRepository.findManyForPmoTasks(visibleIds);
   for (const pr of protoRequests) {
     if (pr.manufacturerId === null) {
       tasks.push({
@@ -207,7 +208,7 @@ async function pmoTasks(): Promise<Task[]> {
     }
   }
 
-  const queued = await protoWorkRepository.findManyQueued();
+  const queued = await protoWorkRepository.findManyQueued(visibleIds);
   for (const pw of queued) {
     tasks.push({
       type: "ASSIGN_MERCHANDISER",
@@ -280,6 +281,23 @@ async function merchandiserTasks(actor: Actor): Promise<Task[]> {
   return tasks;
 }
 
+// ADR 0017 point 7: a safety net, not the primary mechanism - every Project
+// with no active PMO member at all (a migration leftover, or a gap before
+// N8's deactivate/role-change guard lands). ADMIN is see-all, so this is
+// always unscoped.
+async function adminTasks(): Promise<Task[]> {
+  const projectsWithoutPmo = await projectRepository.findManyWithoutActivePmo();
+  return projectsWithoutPmo.map((project) => ({
+    type: "ADD_PMO",
+    message: `Add a PMO to ${project.code}.`,
+    link: `/projects/${project.id}`,
+    projectId: project.id,
+    projectCode: project.code,
+    occurredAt: project.createdAt.toISOString(),
+    overdue: false,
+  }));
+}
+
 const TASK_LISTS: Partial<Record<UserRole, (actor: Actor) => Promise<Task[]>>> = {
   PRODUCT_DESIGNER: designerTasks,
   ENGINEERING: engineeringTasks,
@@ -287,6 +305,7 @@ const TASK_LISTS: Partial<Record<UserRole, (actor: Actor) => Promise<Task[]>>> =
   PMO: pmoTasks,
   FINANCE: financeTasks,
   MERCHANDISER: merchandiserTasks,
+  ADMIN: adminTasks,
 };
 
 export async function listMyTasks(actor: Actor): Promise<Task[]> {

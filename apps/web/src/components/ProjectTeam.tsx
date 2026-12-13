@@ -32,6 +32,10 @@ export function ProjectTeam({ projectId, canManage }: ProjectTeamProps) {
                   key={member.id}
                   projectId={projectId}
                   member={member}
+                  // ADR 0017: the last active PMO member can't be removed -
+                  // computed from the list already fetched above, rather
+                  // than a separate request just to count PMOs.
+                  activePmoCount={members.filter((m) => m.user.role === 'PMO' && m.user.isActive).length}
                   canManage={canManage}
                   onChanged={reload}
                 />
@@ -48,16 +52,20 @@ export function ProjectTeam({ projectId, canManage }: ProjectTeamProps) {
 function MemberRow({
   projectId,
   member,
+  activePmoCount,
   canManage,
   onChanged,
 }: {
   projectId: string
   member: ProjectMember
+  activePmoCount: number
   canManage: boolean
   onChanged: () => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const isLastActivePmo = member.user.role === 'PMO' && member.user.isActive && activePmoCount <= 1
 
   async function handleRemove() {
     setBusy(true)
@@ -77,9 +85,12 @@ function MemberRow({
       {canManage && canBeRemovedFromProject(member.user.role) && (
         <>
           {' '}
-          <button type="button" disabled={busy} onClick={handleRemove}>
+          <button type="button" disabled={busy || isLastActivePmo} onClick={handleRemove}>
             Remove
           </button>
+          {isLastActivePmo && (
+            <span className="muted"> The only PMO on this Project - add another PMO first.</span>
+          )}
         </>
       )}
       {error && (

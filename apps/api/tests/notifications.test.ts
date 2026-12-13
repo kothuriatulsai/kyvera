@@ -69,6 +69,24 @@ describe("notifications (ADR 0014)", () => {
     expect(await notificationsFor(managementId)).toHaveLength(0);
   });
 
+  // Pre-existing bug, found while widening this query for PMO (ADR 0017):
+  // findUserIdsByProjectAndRole never filtered isActive, for any role - a
+  // deactivated member kept getting notified regardless of this ADR.
+  it("excludes a deactivated ENGINEERING member from the version-upload notification", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { id: deactivatedEngineeringId } = await createTestUser(app, "ENGINEERING");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, deactivatedEngineeringId);
+    await prisma.user.update({ where: { id: deactivatedEngineeringId }, data: { isActive: false } });
+
+    const created = await createTechPack(designer, project.id);
+    expect(created.status).toBe(201);
+
+    expect(await notificationsFor(deactivatedEngineeringId)).toHaveLength(0);
+  });
+
   it("a remark notifies both sides of the project's thread, minus whoever posted it", async () => {
     const { agent: pmo } = await createTestUser(app, "PMO");
     const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
@@ -133,12 +151,15 @@ describe("notifications (ADR 0014)", () => {
     ).toHaveLength(0);
   });
 
-  it("approving notifies the Product Designer members and every active PMO user; rejecting does the same", async () => {
+  it("approving notifies the Product Designer members and every active PMO member; rejecting does the same", async () => {
     const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
     const { id: otherPmoId } = await createTestUser(app, "PMO");
     const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
     const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
     const project = await createProject(pmo);
+    // ADR 0017: PMO's own recipients are project-scoped now - otherPmo
+    // must be a member too, same as every other role's fan-out here.
+    await addMember(project.id, otherPmoId);
     await addMember(project.id, designerId);
     await addMember(project.id, engineeringId);
     const created = await createTechPack(designer, project.id);
@@ -239,6 +260,7 @@ describe("notifications (ADR 0014)", () => {
         financeId,
         merchandiser,
         merchandiserId,
+        projectId: project.id as string,
         protoRequestId: decided.body.protoRequest.id as string,
         manufacturerId: manufacturer.body.id as string,
       };
@@ -256,7 +278,7 @@ describe("notifications (ADR 0014)", () => {
       expect(notifications[0].link).toBe(`/proto-requests/${protoRequestId}`);
     });
 
-    it("uploading the PO notifies every active PMO user, not the uploading Finance actor", async () => {
+    it("uploading the PO notifies every active PMO member, not the uploading Finance actor", async () => {
       const { pmo, pmoId, finance, financeId, protoRequestId, manufacturerId } = await setUpApprovedProtoRequest();
       await pmo.post(`/proto-requests/${protoRequestId}/manufacturer`).send({ manufacturerId });
 
@@ -272,7 +294,9 @@ describe("notifications (ADR 0014)", () => {
 
     it("confirming notifies every other active PMO user, not the confirming actor", async () => {
       const { id: otherPmoId } = await createTestUser(app, "PMO");
-      const { pmo, pmoId, finance, protoRequestId, manufacturerId } = await setUpApprovedProtoRequest();
+      const { pmo, pmoId, finance, projectId, protoRequestId, manufacturerId } = await setUpApprovedProtoRequest();
+      // ADR 0017: PMO's own recipients are project-scoped now.
+      await addMember(projectId, otherPmoId);
       await pmo.post(`/proto-requests/${protoRequestId}/manufacturer`).send({ manufacturerId });
       await finance.post(`/proto-requests/${protoRequestId}/po`).attach("files", Buffer.from("po"), "po.pdf");
 
@@ -309,7 +333,7 @@ describe("notifications (ADR 0014)", () => {
       expect(notifications.filter((n) => n.type === "PROTO_WORK_ASSIGNED")).toHaveLength(1);
     });
 
-    it("completing notifies every active PMO user; a routine delivery-date reconfirmation notifies nobody", async () => {
+    it("completing notifies every active PMO member; a routine delivery-date reconfirmation notifies nobody", async () => {
       const { pmo, pmoId, finance, merchandiser, merchandiserId, protoRequestId, manufacturerId } =
         await setUpApprovedProtoRequest();
       await pmo.post(`/proto-requests/${protoRequestId}/manufacturer`).send({ manufacturerId });

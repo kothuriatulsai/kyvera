@@ -73,12 +73,65 @@ describe("POST /projects", () => {
     expect(res.status).toBe(400);
   });
 
-  it("allows ADMIN too", async () => {
-    const { agent } = await createTestUser(app, "ADMIN");
+  // ADR 0017: a Project should never exist coordinated by nobody - ADMIN
+  // must name an initial PMO; PMO creating keeps the existing creator
+  // auto-add with no picker needed.
+  describe("ADR 0017: ADMIN must choose an initial PMO", () => {
+    it("allows ADMIN, given an active PMO, and adds both as members", async () => {
+      const { agent, id: adminId } = await createTestUser(app, "ADMIN");
+      const { id: pmoId } = await createTestUser(app, "PMO");
 
-    const res = await createProject(agent, { name: "Admin Project", productName: "Widget" });
+      const res = await createProject(agent, { name: "Admin Project", productName: "Widget", pmoUserId: pmoId });
 
-    expect(res.status).toBe(201);
+      expect(res.status).toBe(201);
+      const members = await prisma.projectMember.findMany({ where: { projectId: res.body.id } });
+      const memberIds = members.map((m) => m.userId);
+      expect(memberIds).toContain(adminId);
+      expect(memberIds).toContain(pmoId);
+    });
+
+    it("rejects ADMIN with no pmoUserId", async () => {
+      const { agent } = await createTestUser(app, "ADMIN");
+
+      const res = await createProject(agent, { name: "Admin Project", productName: "Widget" });
+
+      expect(res.status).toBe(400);
+    });
+
+    it("rejects a pmoUserId that isn't an active PMO", async () => {
+      const { agent } = await createTestUser(app, "ADMIN");
+      const { id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+
+      const res = await createProject(agent, { name: "Admin Project", productName: "Widget", pmoUserId: designerId });
+
+      expect(res.status).toBe(400);
+    });
+
+    it("rejects a deactivated PMO's pmoUserId", async () => {
+      const { agent } = await createTestUser(app, "ADMIN");
+      const { id: inactivePmoId } = await createTestUser(app, "PMO");
+      await prisma.user.update({ where: { id: inactivePmoId }, data: { isActive: false } });
+
+      const res = await createProject(agent, {
+        name: "Admin Project",
+        productName: "Widget",
+        pmoUserId: inactivePmoId,
+      });
+
+      expect(res.status).toBe(400);
+    });
+
+    it("ignores pmoUserId for a PMO creator - the existing auto-add already covers it", async () => {
+      const { agent, id: pmoId } = await createTestUser(app, "PMO");
+      const { id: otherPmoId } = await createTestUser(app, "PMO");
+
+      const res = await createProject(agent, { name: "PMO Project", productName: "Widget", pmoUserId: otherPmoId });
+
+      expect(res.status).toBe(201);
+      const members = await prisma.projectMember.findMany({ where: { projectId: res.body.id } });
+      const memberIds = members.map((m) => m.userId);
+      expect(memberIds).toEqual([pmoId]);
+    });
   });
 
   // Table-driven so a role added later can't accidentally gain (or a typo

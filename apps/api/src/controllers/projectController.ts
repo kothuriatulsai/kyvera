@@ -15,10 +15,11 @@ export const getProject = asyncHandler(async (req: Request, res: Response) => {
 export const createProject = asyncHandler(async (req: Request, res: Response) => {
   const actor = requireActor(req);
   const body = req.body as Record<string, unknown>;
-  const project = await projectService.createProject(actor.id, {
+  const project = await projectService.createProject(actor, {
     name: requireString(body, "name"),
     productName: requireString(body, "productName"),
     productCategory: optionalString(body, "productCategory"),
+    pmoUserId: optionalString(body, "pmoUserId"),
   });
   res.status(201).json(project);
 });

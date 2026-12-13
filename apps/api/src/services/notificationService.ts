@@ -46,16 +46,16 @@ async function notify(
 async function projectMemberIdsByRole(
   tx: Prisma.TransactionClient,
   projectId: string,
-  role: "PRODUCT_DESIGNER" | "ENGINEERING" | "FINANCE",
+  role: "PRODUCT_DESIGNER" | "ENGINEERING" | "FINANCE" | "PMO",
 ): Promise<string[]> {
   const rows = await projectMemberRepository.findUserIdsByProjectAndRole(projectId, role, tx);
   return rows.map((row) => row.userId);
 }
 
-async function activeIdsByRole(
-  tx: Prisma.TransactionClient,
-  role: "MANAGEMENT" | "PMO",
-): Promise<string[]> {
+// ADR 0017: MANAGEMENT is the only role left that's still see-all - PMO
+// moved to projectMemberIdsByRole above, project-scoped like every other
+// non-see-all role's recipients.
+async function activeIdsByRole(tx: Prisma.TransactionClient, role: "MANAGEMENT"): Promise<string[]> {
   const rows = await userRepository.findActiveIdsByRole(role, tx);
   return rows.map((row) => row.id);
 }
@@ -137,8 +137,9 @@ export async function notifyVersionApproved(
   projectId: string,
   versionNumber: number,
 ) {
+  // Sequential, not Promise.all - see notifyRemarkAdded's own comment above.
   const designers = await projectMemberIdsByRole(tx, projectId, "PRODUCT_DESIGNER");
-  const pmo = await activeIdsByRole(tx, "PMO");
+  const pmo = await projectMemberIdsByRole(tx, projectId, "PMO");
   await notify(
     tx,
     [...designers, ...pmo],
@@ -160,7 +161,7 @@ export async function notifyVersionRejected(
   projectId: string,
 ) {
   const designers = await projectMemberIdsByRole(tx, projectId, "PRODUCT_DESIGNER");
-  const pmo = await activeIdsByRole(tx, "PMO");
+  const pmo = await projectMemberIdsByRole(tx, projectId, "PMO");
   await notify(
     tx,
     [...designers, ...pmo],
@@ -242,8 +243,9 @@ export async function notifyPoUploaded(
   actor: Actor,
   protoRequestId: string,
   protoRequestCode: string,
+  projectId: string,
 ) {
-  const pmo = await activeIdsByRole(tx, "PMO");
+  const pmo = await projectMemberIdsByRole(tx, projectId, "PMO");
   await notify(
     tx,
     pmo,
@@ -261,8 +263,9 @@ export async function notifyProtoWorkQueued(
   actor: Actor,
   protoWorkId: string,
   protoWorkCode: string,
+  projectId: string,
 ) {
-  const pmo = await activeIdsByRole(tx, "PMO");
+  const pmo = await projectMemberIdsByRole(tx, projectId, "PMO");
   await notify(
     tx,
     pmo,
@@ -300,8 +303,9 @@ export async function notifyProtoWorkCompleted(
   actor: Actor,
   protoWorkId: string,
   protoWorkCode: string,
+  projectId: string,
 ) {
-  const pmo = await activeIdsByRole(tx, "PMO");
+  const pmo = await projectMemberIdsByRole(tx, projectId, "PMO");
   await notify(
     tx,
     pmo,

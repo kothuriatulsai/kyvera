@@ -236,14 +236,18 @@ describe('canManageMembers', () => {
 })
 
 describe('canBeRemovedFromProject', () => {
-  it.each(['ADMIN', 'PMO', 'MANAGEMENT'] as UserRole[])(
-    'forbids removing a %s member - see-all roles are unaffected by membership (B4)',
+  it.each(['ADMIN', 'MANAGEMENT'] as UserRole[])(
+    'forbids removing a %s member - see-all roles are unaffected by membership',
     (role) => {
       expect(canBeRemovedFromProject(role)).toBe(false)
     },
   )
 
-  it.each(ALL_ROLES.filter((role) => !['ADMIN', 'PMO', 'MANAGEMENT'].includes(role)))('allows removing %s', (role) => {
+  // ADR 0017: PMO is project-scoped now, so removing one is a real
+  // visibility change - this function allows it; whether a *specific* PMO
+  // can be removed (the last-active-one guard) is a runtime count, not a
+  // role check, and lives in ProjectTeam itself.
+  it.each(ALL_ROLES.filter((role) => !['ADMIN', 'MANAGEMENT'].includes(role)))('allows removing %s', (role) => {
     expect(canBeRemovedFromProject(role)).toBe(true)
   })
 })
