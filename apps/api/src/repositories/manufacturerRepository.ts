@@ -24,3 +24,25 @@ export function update(id: string, data: Prisma.ManufacturerMasterUpdateInput, d
 export function setActive(id: string, isActive: boolean, db: Db = prisma) {
   return db.manufacturerMaster.update({ where: { id }, data: { isActive } });
 }
+
+// ADR 0018 (N5, #37): the proactive, friendly check ahead of the unique
+// index's own (backstop) enforcement - names the colliding row so the
+// service can say which manufacturer already has this name/email.
+// `excludeId` leaves the row being updated out of its own collision check.
+export function findByNameKey(nameKey: string, excludeId?: string, db: Db = prisma) {
+  return db.manufacturerMaster.findFirst({
+    where: { nameKey, ...(excludeId ? { id: { not: excludeId } } : {}) },
+  });
+}
+
+export function findByContactEmailKey(contactEmailKey: string, excludeId?: string, db: Db = prisma) {
+  return db.manufacturerMaster.findFirst({
+    where: { contactEmailKey, ...(excludeId ? { id: { not: excludeId } } : {}) },
+  });
+}
+
+// ADR 0018 (N6, #38): hard delete, allowed only once the service has
+// confirmed zero ProtoRequest rows reference it.
+export function remove(id: string, db: Db = prisma) {
+  return db.manufacturerMaster.delete({ where: { id } });
+}

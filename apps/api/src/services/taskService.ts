@@ -206,6 +206,26 @@ async function pmoTasks(actor: Actor): Promise<Task[]> {
         overdue: false,
       });
     }
+
+    // ADR 0018 (N6, #38): the manufacturer assigned to this still-
+    // unconfirmed Proto Request has since been deactivated - independent
+    // of the ASSIGN_MANUFACTURER/CONFIRM_PROTO_REQUEST branches above, so
+    // it can fire alongside either (e.g. a PO's already uploaded, but the
+    // manufacturer it names is now inactive).
+    if (pr.confirmedAt === null && pr.manufacturer && !pr.manufacturer.isActive) {
+      tasks.push({
+        type: "REASSIGN_MANUFACTURER",
+        message: `Reassign the manufacturer for ${pr.code} - it's deactivated.`,
+        link: `/proto-requests/${pr.id}`,
+        projectId: pr.projectId,
+        projectCode: pr.project.code,
+        protoRequestId: pr.id,
+        protoRequestCode: pr.code,
+        // Non-null: this branch only runs once `pr.manufacturer` exists.
+        occurredAt: pr.manufacturerAssignedAt!.toISOString(),
+        overdue: false,
+      });
+    }
   }
 
   const queued = await protoWorkRepository.findManyQueued(visibleIds);

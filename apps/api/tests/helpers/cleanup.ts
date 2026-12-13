@@ -56,6 +56,8 @@ export async function cleanupSopFixtures(opts: {
   await prisma.techPack.deleteMany({ where: { id: { in: techPackIds }, supersedesId: { not: null } } });
   await prisma.techPack.deleteMany({ where: { id: { in: techPackIds } } });
 
+  // ADR 0018 (D1): Project's own append-only status log (cancel/reopen).
+  await prisma.projectStatusHistory.deleteMany({ where: { projectId: { in: projectIds } } });
   await prisma.projectMemberHistory.deleteMany({ where: { projectId: { in: projectIds } } });
   await prisma.projectMember.deleteMany({ where: { projectId: { in: projectIds } } });
   await prisma.project.deleteMany({ where: { id: { in: projectIds } } });

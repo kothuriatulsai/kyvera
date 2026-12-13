@@ -56,3 +56,11 @@ export const deleteProject = asyncHandler(async (req: Request, res: Response) =>
   await projectService.deleteProject(requireActor(req), req.params.id);
   res.status(204).send();
 });
+
+export const reopenProject = asyncHandler(async (req: Request, res: Response) => {
+  const body = req.body as Record<string, unknown>;
+  const project = await projectService.reopenProject(requireActor(req), req.params.id, {
+    reason: requireString(body, "reason"),
+  });
+  res.json(project);
+});

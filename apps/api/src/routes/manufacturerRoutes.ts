@@ -17,3 +17,6 @@ manufacturerRoutes.post("/", manufacturerController.createManufacturer);
 manufacturerRoutes.patch("/:id", manufacturerController.updateManufacturer);
 manufacturerRoutes.post("/:id/deactivate", manufacturerController.deactivateManufacturer);
 manufacturerRoutes.post("/:id/reactivate", manufacturerController.reactivateManufacturer);
+// ADR 0018 (D1, N6): hard delete, allowed only if never used on a Proto
+// Request - same PMO/ADMIN gate as everything else on this router.
+manufacturerRoutes.delete("/:id", manufacturerController.deleteManufacturer);

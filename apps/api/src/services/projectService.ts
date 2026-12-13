@@ -1,6 +1,7 @@
 import { Prisma, type UserRole } from "@prisma/client";
 import * as projectMemberRepository from "../repositories/projectMemberRepository";
 import * as projectRepository from "../repositories/projectRepository";
+import * as projectStatusHistoryRepository from "../repositories/projectStatusHistoryRepository";
 import * as techPackRepository from "../repositories/techPackRepository";
 import * as protoRequestRepository from "../repositories/protoRequestRepository";
 import * as protoWorkRepository from "../repositories/protoWorkRepository";
@@ -292,11 +293,67 @@ export async function cancelProject(actor: Actor, projectId: string, input: Canc
   // transaction, same as every other event in this codebase.
   const project = await prisma.$transaction(async (tx) => {
     const cancelled = await projectRepository.cancel(projectId, { cancelledById: actor.id, cancelReason: reason }, tx);
+    await projectStatusHistoryRepository.create(
+      {
+        project: { connect: { id: projectId } },
+        action: "CANCELLED",
+        reason,
+        by: { connect: { id: actor.id } },
+      },
+      tx,
+    );
     await notificationService.notifyProjectCancelled(tx, actor, projectId, cancelled.code);
     return cancelled;
   });
 
   return { ...project, canDelete: !(await techPackRepository.existsForProject(projectId)) };
+}
+
+export interface ReopenProjectInput {
+  reason: string;
+}
+
+/**
+ * ADR 0018 (D1): undoes a cancellation. ADMIN only - narrower than cancel's
+ * own PMO-or-ADMIN gate, since this is a correction/override, not a routine
+ * planning action. The cancellation itself is never lost even though
+ * `cancelReason`/`cancelledById`/`cancelledAt` are cleared back to null -
+ * `ProjectStatusHistory` keeps both the CANCELLED and this REOPENED event
+ * forever, so a Project cancelled and reopened more than once still has
+ * every cycle's own reason on record.
+ */
+export async function reopenProject(actor: Actor, projectId: string, input: ReopenProjectInput) {
+  await visibility.assertProjectVisible(actor, projectId);
+
+  const reason = input.reason.trim();
+  if (reason === "") {
+    throw new ValidationError("reason is required");
+  }
+
+  const project = await projectRepository.findById(projectId);
+  if (!project) {
+    throw new NotFoundError(`Project ${projectId} not found`);
+  }
+  if (project.status !== "CANCELLED") {
+    throw new ConflictError(`Project ${project.code} is not cancelled`);
+  }
+
+  const reopened = await prisma.$transaction(async (tx) => {
+    const updated = await projectRepository.reopen(projectId, tx);
+    await projectStatusHistoryRepository.create(
+      {
+        project: { connect: { id: projectId } },
+        action: "REOPENED",
+        reason,
+        by: { connect: { id: actor.id } },
+      },
+      tx,
+    );
+    await notificationService.notifyProjectReopened(tx, actor, projectId, updated.code);
+    return updated;
+  });
+
+  return { ...reopened, canDelete: !(await techPackRepository.existsForProject(projectId)) };
 }
 
 // Hard delete, allowed only if zero TechPack rows exist for this Project,

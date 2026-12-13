@@ -53,6 +53,14 @@ export function existsForVersion(techPackVersionId: string, db: Db = prisma) {
     .then((row) => row !== null);
 }
 
+// ADR 0018 (N6, #38): a Manufacturer may be hard-deleted only if zero
+// ProtoRequest rows ever reference it.
+export function existsForManufacturer(manufacturerId: string, db: Db = prisma) {
+  return db.protoRequest
+    .findFirst({ where: { manufacturerId }, select: { id: true } })
+    .then((row) => row !== null);
+}
+
 // A narrow select for layer A's visibility pre-check (ADR 0013) before a
 // Stage 4 write does anything expensive - same role `techPackRepository.
 // findScopeById` plays for Tech Pack writes.
@@ -129,6 +137,10 @@ const pmoTaskSelect = {
   // U3: CONFIRM_PROTO_REQUEST's own timestamp, once both are set.
   poAttachment: { select: { id: true, uploadedAt: true } },
   confirmedAt: true,
+  // ADR 0018 (N6, #38): REASSIGN_MANUFACTURER fires when the assigned
+  // manufacturer has since been deactivated and this Proto Request is
+  // still unconfirmed.
+  manufacturer: { select: { isActive: true } },
 } satisfies Prisma.ProtoRequestSelect;
 
 // ADR 0017: PMO's own tasks are project-scoped now, like every other

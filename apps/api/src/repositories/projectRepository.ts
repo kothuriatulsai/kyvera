@@ -133,6 +133,18 @@ export function cancel(
   });
 }
 
+// ADR 0018 (D1): reopen - clears the current-state cancel columns back to
+// null (they only mean something while `status === 'CANCELLED'`); the
+// cancellation itself survives in `ProjectStatusHistory`, written by the
+// caller in the same transaction.
+export function reopen(id: string, db: Db = prisma) {
+  return db.project.update({
+    where: { id },
+    data: { status: "ACTIVE", cancelReason: null, cancelledById: null, cancelledAt: null },
+    include,
+  });
+}
+
 // ADR 0018 (D1): hard delete, allowed only once the service has confirmed
 // zero TechPack rows exist for this Project - clears the bookkeeping rows
 // that always exist otherwise (the creator's own membership, ADR 0013) in

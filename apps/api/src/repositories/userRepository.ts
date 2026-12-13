@@ -105,6 +105,7 @@ export async function hasHistory(id: string, db: Db = prisma): Promise<boolean> 
         select: {
           projectsCreated: true,
           projectsCancelled: true,
+          projectStatusChanges: true,
           techPacksCreated: true,
           techPacksVoided: true,
           techPackVersionsUploaded: true,

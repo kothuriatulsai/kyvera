@@ -44,3 +44,8 @@ projectRoutes.post(
 // (no ADR 0009 carve-out needed).
 projectRoutes.post("/:id/cancel", requireRole("PMO", "ADMIN"), projectController.cancelProject);
 projectRoutes.delete("/:id", requireRole("PMO", "ADMIN"), projectController.deleteProject);
+
+// ADR 0018 (D1): ADMIN only - narrower than cancel's own PMO-or-ADMIN gate,
+// since undoing a cancellation is a correction/override, not a routine
+// planning action.
+projectRoutes.post("/:id/reopen", requireRole("ADMIN"), projectController.reopenProject);

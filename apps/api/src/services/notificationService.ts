@@ -33,6 +33,7 @@ async function notify(
     | "PROTO_WORK_ASSIGNED"
     | "PROTO_WORK_COMPLETED"
     | "PROJECT_CANCELLED"
+    | "PROJECT_REOPENED"
     | "TECH_PACK_CANCELLED",
   message: string,
   link: string,
@@ -341,6 +342,17 @@ export async function notifyProjectCancelled(
 ) {
   const recipients = await allProjectMemberIds(tx, projectId);
   await notify(tx, recipients, actor.id, "PROJECT_CANCELLED", `Project ${projectCode} was cancelled.`, `/projects/${projectId}`);
+}
+
+// ADR 0018 (D1): same recipients as the cancellation it undoes.
+export async function notifyProjectReopened(
+  tx: Prisma.TransactionClient,
+  actor: Actor,
+  projectId: string,
+  projectCode: string,
+) {
+  const recipients = await allProjectMemberIds(tx, projectId);
+  await notify(tx, recipients, actor.id, "PROJECT_REOPENED", `Project ${projectCode} was reopened.`, `/projects/${projectId}`);
 }
 
 // Engineering always - their review on it just ended. Management too, but

@@ -43,9 +43,11 @@ describe("Manufacturer master (ADR 0015)", () => {
   it.each(["PMO", "ADMIN"] as UserRole[])("%s creates, lists, updates, deactivates and reactivates one", async (role) => {
     const { agent } = await createTestUser(app, role);
 
+    // ADR 0018 (N5, #37): contact email is unique now too - a fresh one
+    // per it.each iteration, same reasoning as uniqueManufacturerName().
     const created = await createManufacturer(agent, {
       contactName: "Jane Doe",
-      contactEmail: "jane@acme.test",
+      contactEmail: `jane-${randomUUID()}@acme.test`,
     });
     expect(created.status).toBe(201);
     expect(created.body.isActive).toBe(true);
@@ -97,5 +99,39 @@ describe("Manufacturer master (ADR 0015)", () => {
     const res = await createManufacturer(agent, { name: "   " });
 
     expect(res.status).toBe(400);
+  });
+});
+
+// ADR 0018 (N5, #37): interim fix (2026-12-14) - a nameKey/contactEmailKey
+// collision used to 500 (an uncaught P2002), ahead of N5's own friendlier,
+// existing-manufacturer-naming version of this same 409.
+describe("Manufacturer name/email uniqueness (ADR 0018, N5)", () => {
+  it("409s a duplicate name instead of 500ing, case/whitespace-insensitive", async () => {
+    const { agent } = await createTestUser(app, "PMO");
+    const name = uniqueManufacturerName();
+    expect((await createManufacturer(agent, { name })).status).toBe(201);
+
+    const res = await createManufacturer(agent, { name: `  ${name.toUpperCase()}  ` });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/already exists/);
+  });
+
+  it("409s a duplicate contact email instead of 500ing", async () => {
+    const { agent } = await createTestUser(app, "PMO");
+    const email = `dup-${randomUUID()}@acme.test`;
+    expect((await createManufacturer(agent, { contactEmail: email })).status).toBe(201);
+
+    const res = await createManufacturer(agent, { contactEmail: email });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/contact email/);
+  });
+
+  it("allows any number of manufacturers with no contact email at all", async () => {
+    const { agent } = await createTestUser(app, "PMO");
+
+    expect((await createManufacturer(agent)).status).toBe(201);
+    expect((await createManufacturer(agent)).status).toBe(201);
   });
 });

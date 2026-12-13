@@ -51,3 +51,9 @@ export const deactivateManufacturer = asyncHandler(async (req: Request, res: Res
 export const reactivateManufacturer = asyncHandler(async (req: Request, res: Response) => {
   res.json(await manufacturerService.reactivateManufacturer(req.params.id));
 });
+
+// ADR 0018 (D1, N6).
+export const deleteManufacturer = asyncHandler(async (req: Request, res: Response) => {
+  await manufacturerService.deleteManufacturer(req.params.id);
+  res.status(204).send();
+});

@@ -1,5 +1,6 @@
 import { Prisma, type UserRole } from "@prisma/client";
 import * as userRepository from "../repositories/userRepository";
+import * as protoWorkRepository from "../repositories/protoWorkRepository";
 import { prisma } from "../repositories/prismaClient";
 import { normalizeEmail } from "./authService";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "./errors";
@@ -97,6 +98,28 @@ export async function changeRole(targetId: string, role: UserRole) {
   return withCanDelete(await userRepository.updateRole(targetId, role));
 }
 
+// ADR 0018 (D1, N4): reuses N7's own precedent (ADR 0017's
+// `assertNotResponsibleForUnfinishedWork`, built for Project-member
+// removal) but unscoped - system-wide, not one Project - since
+// deactivation is a system-wide action. Only has teeth for MERCHANDISER:
+// that's the only role with an actual "one specific person is responsible
+// for this specific unfinished thing" model anywhere in this codebase
+// (`ProtoWork.assignedMerchandiserId`) - every other role's work is picked
+// up by whoever of that role can see it, not one named person. The PMO
+// version of this same question (ADR 0017 point 5) and any equivalent for
+// Engineering/Design/Finance/Management stay deferred to N8 (#40) - see
+// the ADR's own reasoning for not inventing those here.
+async function assertNotResponsibleForUnfinishedWork(targetUserId: string) {
+  const assigned = await protoWorkRepository.findManyAssignedTo(targetUserId, null);
+  if (assigned.length === 0) return;
+
+  const codes = assigned.map((pw) => pw.code).join(", ");
+  throw new ConflictError(
+    `Cannot deactivate this user - they are still the assigned Merchandiser on an uncompleted Proto Work ` +
+      `(${codes}). Reassign it to someone else first.`,
+  );
+}
+
 export async function deactivateUser(actorId: string, targetId: string) {
   if (actorId === targetId) {
     throw new ForbiddenError("You may not deactivate your own account");
@@ -109,6 +132,7 @@ export async function deactivateUser(actorId: string, targetId: string) {
   // already blocked above. Kept in case that changes (e.g. a future "admin
   // deactivates on someone's behalf" path that doesn't require being active).
   await assertNotLastActiveAdmin(user);
+  await assertNotResponsibleForUnfinishedWork(targetId);
   const deactivated = await userRepository.setActive(targetId, false);
   // ADR 0012: ends every session immediately, not just the access tokens
   // already outstanding - resolveActor's isActive check would eventually

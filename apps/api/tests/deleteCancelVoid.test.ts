@@ -232,6 +232,100 @@ describe("DELETE /projects/:id (ADR 0018, D1)", () => {
   });
 });
 
+describe("POST /projects/:id/reopen (ADR 0018, D1)", () => {
+  it("ADMIN reopens a cancelled Project with a reason - status ACTIVE, cancel fields cleared", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const project = await createProject(pmo);
+    await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "Scrapped" });
+
+    const res = await admin.post(`/projects/${project.id}/reopen`).send({ reason: "Revived after all" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("ACTIVE");
+    expect(res.body.cancelReason).toBeNull();
+    expect(res.body.cancelledById).toBeNull();
+    expect(res.body.cancelledAt).toBeNull();
+  });
+
+  it("keeps the cancellation on record in ProjectStatusHistory even after reopening", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const project = await createProject(pmo);
+    await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "First reason" });
+    await admin.post(`/projects/${project.id}/reopen`).send({ reason: "Second reason" });
+
+    const history = await prisma.projectStatusHistory.findMany({
+      where: { projectId: project.id },
+      orderBy: { at: "asc" },
+    });
+    expect(history.map((h) => ({ action: h.action, reason: h.reason }))).toEqual([
+      { action: "CANCELLED", reason: "First reason" },
+      { action: "REOPENED", reason: "Second reason" },
+    ]);
+  });
+
+  it("requires a non-empty reason", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const project = await createProject(pmo);
+    await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "x" });
+
+    expect((await admin.post(`/projects/${project.id}/reopen`).send({ reason: "  " })).status).toBe(400);
+  });
+
+  it("409s a Project that isn't cancelled", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const project = await createProject(pmo);
+
+    expect((await admin.post(`/projects/${project.id}/reopen`).send({ reason: "x" })).status).toBe(409);
+  });
+
+  it.each(["PMO", "FINANCE", "PRODUCT_DESIGNER", "ENGINEERING", "MANAGEMENT", "MERCHANDISER"] as UserRole[])(
+    "forbids %s - narrower than cancel's own PMO-or-ADMIN gate",
+    async (role) => {
+      const { agent: pmo } = await createTestUser(app, "PMO");
+      const { agent } = await createTestUser(app, role);
+      const project = await createProject(pmo);
+      await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "x" });
+
+      expect((await agent.post(`/projects/${project.id}/reopen`).send({ reason: "x" })).status).toBe(403);
+    },
+  );
+
+  it("notifies every current member except the actor", async () => {
+    const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const { id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "x" });
+
+    await admin.post(`/projects/${project.id}/reopen`).send({ reason: "Revived" });
+
+    expect((await notificationsFor(pmoId)).some((n) => n.type === "PROJECT_REOPENED")).toBe(true);
+    expect((await notificationsFor(designerId)).some((n) => n.type === "PROJECT_REOPENED")).toBe(true);
+  });
+
+  it("unfreezes the Project - writes work again once reopened", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "x" });
+    await admin.post(`/projects/${project.id}/reopen`).send({ reason: "y" });
+
+    const res = await designer
+      .post("/tech-packs")
+      .field("projectId", project.id)
+      .attach("files", Buffer.from("spec"), "spec.pdf");
+    expect(res.status).toBe(201);
+    createdTechPackIds.push(res.body.id);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // TechPack cancel / delete / version delete / remark soft-delete
 // ---------------------------------------------------------------------------
@@ -531,11 +625,19 @@ describe("DELETE /users/:id (ADR 0018, N4)", () => {
     const project = await createProject(pmoCreator);
     await expectBlocked(pmoCreatorId, "projectsCreated");
 
-    // projectsCancelled
+    // projectsCancelled + projectStatusChanges (the same actor triggers
+    // both - cancelProject writes a ProjectStatusHistory row for itself too)
     const { agent: adminCanceller, id: adminCancellerId } = await createTestUser(app, "ADMIN");
     const projectToCancel = await createProject(pmoCreator);
     await adminCanceller.post(`/projects/${projectToCancel.id}/cancel`).send({ reason: "x" });
-    await expectBlocked(adminCancellerId, "projectsCancelled");
+    await expectBlocked(adminCancellerId, "projectsCancelled + projectStatusChanges");
+
+    // projectStatusChanges again, via reopen (a different actor - proves
+    // the relation alone blocks deletion even without also being
+    // projectsCancelled)
+    const { agent: adminReopener, id: adminReopenerId } = await createTestUser(app, "ADMIN");
+    await adminReopener.post(`/projects/${projectToCancel.id}/reopen`).send({ reason: "y" });
+    await expectBlocked(adminReopenerId, "projectStatusChanges (via reopen)");
 
     // techPacksCreated, techPackVersionsUploaded + attachmentsUploaded
     const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
@@ -663,5 +765,159 @@ describe("DELETE /users/:id (ADR 0018, N4)", () => {
   it("404s an unknown user", async () => {
     const { agent: admin } = await createTestUser(app, "ADMIN");
     expect((await admin.delete(`/users/${randomUUID()}`)).status).toBe(404);
+  });
+});
+
+describe("POST /users/:id/deactivate (ADR 0018, N4) - the unfinished-ProtoWork pre-check", () => {
+  async function setUpAssignedProtoWork() {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
+    const { agent: management } = await createTestUser(app, "MANAGEMENT");
+    const { agent: finance, id: financeId } = await createTestUser(app, "FINANCE");
+    const { agent: merchandiser, id: merchandiserId } = await createTestUser(app, "MERCHANDISER");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, engineeringId);
+    await addMember(project.id, financeId);
+    await addMember(project.id, merchandiserId);
+
+    const techPack = await createTechPack(designer, project.id);
+    await engineering.post(`/tech-packs/${techPack.id}/versions/1/confirm`).send({});
+    const decided = await management
+      .post(`/tech-packs/${techPack.id}/versions/1/decision`)
+      .send({ decision: "APPROVED" });
+    const protoRequestId = decided.body.protoRequest.id as string;
+
+    const manufacturer = await pmo.post("/manufacturers").send({ name: `D1 N4 Co ${randomUUID()}` });
+    createdManufacturerIds.push(manufacturer.body.id);
+    await pmo.post(`/proto-requests/${protoRequestId}/manufacturer`).send({ manufacturerId: manufacturer.body.id });
+    await finance.post(`/proto-requests/${protoRequestId}/po`).attach("files", Buffer.from("po"), "po.pdf");
+    const confirmed = await pmo
+      .post(`/proto-requests/${protoRequestId}/confirm`)
+      .send({ agreedDeliveryDate: "2027-01-15" });
+    const protoWorkId = confirmed.body.protoWork.id as string;
+    const assigned = await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId });
+    return { pmo, merchandiser, merchandiserId, protoWorkId, protoWorkCode: assigned.body.code as string };
+  }
+
+  it("409s, naming the Proto Work, while the target is still the assigned Merchandiser on uncompleted work", async () => {
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const { merchandiserId, protoWorkCode } = await setUpAssignedProtoWork();
+
+    const res = await admin.post(`/users/${merchandiserId}/deactivate`);
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain(protoWorkCode);
+  });
+
+  it("allows deactivation once the Proto Work is completed", async () => {
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const { merchandiser, merchandiserId, protoWorkId } = await setUpAssignedProtoWork();
+    await merchandiser.post(`/proto-work/${protoWorkId}/complete`);
+
+    expect((await admin.post(`/users/${merchandiserId}/deactivate`)).status).toBe(200);
+  });
+});
+
+describe("DELETE /manufacturers/:id (ADR 0018, N6)", () => {
+  it("hard-deletes a manufacturer never used on a Proto Request", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const created = await pmo.post("/manufacturers").send({ name: `D1 N6 Unused ${randomUUID()}` });
+
+    const res = await pmo.delete(`/manufacturers/${created.body.id}`);
+
+    expect(res.status).toBe(204);
+    expect(await prisma.manufacturerMaster.findUnique({ where: { id: created.body.id } })).toBeNull();
+  });
+
+  it("409s once used on a Proto Request - deactivate instead", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
+    const { agent: management } = await createTestUser(app, "MANAGEMENT");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, engineeringId);
+    const techPack = await createTechPack(designer, project.id);
+    await engineering.post(`/tech-packs/${techPack.id}/versions/1/confirm`).send({});
+    const decided = await management
+      .post(`/tech-packs/${techPack.id}/versions/1/decision`)
+      .send({ decision: "APPROVED" });
+    const protoRequestId = decided.body.protoRequest.id as string;
+
+    const manufacturer = await pmo.post("/manufacturers").send({ name: `D1 N6 Used ${randomUUID()}` });
+    createdManufacturerIds.push(manufacturer.body.id);
+    await pmo.post(`/proto-requests/${protoRequestId}/manufacturer`).send({ manufacturerId: manufacturer.body.id });
+
+    const res = await pmo.delete(`/manufacturers/${manufacturer.body.id}`);
+    expect(res.status).toBe(409);
+  });
+
+  it("404s an unknown manufacturer", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    expect((await pmo.delete(`/manufacturers/${randomUUID()}`)).status).toBe(404);
+  });
+});
+
+describe("REASSIGN_MANUFACTURER task (ADR 0018, N6)", () => {
+  it("fires for PMO once the assigned manufacturer is deactivated on an unconfirmed Proto Request", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
+    const { agent: management } = await createTestUser(app, "MANAGEMENT");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, engineeringId);
+    const techPack = await createTechPack(designer, project.id);
+    await engineering.post(`/tech-packs/${techPack.id}/versions/1/confirm`).send({});
+    const decided = await management
+      .post(`/tech-packs/${techPack.id}/versions/1/decision`)
+      .send({ decision: "APPROVED" });
+    const protoRequestId = decided.body.protoRequest.id as string;
+    const protoRequestCode = decided.body.protoRequest.code as string;
+
+    const manufacturer = await pmo.post("/manufacturers").send({ name: `D1 N6 Task ${randomUUID()}` });
+    createdManufacturerIds.push(manufacturer.body.id);
+    await pmo.post(`/proto-requests/${protoRequestId}/manufacturer`).send({ manufacturerId: manufacturer.body.id });
+
+    const before = await pmo.get("/me/tasks");
+    expect(before.body.some((t: { type: string }) => t.type === "REASSIGN_MANUFACTURER")).toBe(false);
+
+    await pmo.post(`/manufacturers/${manufacturer.body.id}/deactivate`);
+
+    const after = await pmo.get("/me/tasks");
+    const task = after.body.find((t: { type: string; protoRequestCode?: string }) => t.type === "REASSIGN_MANUFACTURER");
+    expect(task).toBeTruthy();
+    expect(task.protoRequestCode).toBe(protoRequestCode);
+  });
+
+  it("does not fire once the Proto Request is confirmed, even if the manufacturer is later deactivated", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
+    const { agent: management } = await createTestUser(app, "MANAGEMENT");
+    const { agent: finance, id: financeId } = await createTestUser(app, "FINANCE");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, engineeringId);
+    await addMember(project.id, financeId);
+    const techPack = await createTechPack(designer, project.id);
+    await engineering.post(`/tech-packs/${techPack.id}/versions/1/confirm`).send({});
+    const decided = await management
+      .post(`/tech-packs/${techPack.id}/versions/1/decision`)
+      .send({ decision: "APPROVED" });
+    const protoRequestId = decided.body.protoRequest.id as string;
+
+    const manufacturer = await pmo.post("/manufacturers").send({ name: `D1 N6 Confirmed ${randomUUID()}` });
+    createdManufacturerIds.push(manufacturer.body.id);
+    await pmo.post(`/proto-requests/${protoRequestId}/manufacturer`).send({ manufacturerId: manufacturer.body.id });
+    await finance.post(`/proto-requests/${protoRequestId}/po`).attach("files", Buffer.from("po"), "po.pdf");
+    await pmo.post(`/proto-requests/${protoRequestId}/confirm`).send({ agreedDeliveryDate: "2027-01-15" });
+
+    await pmo.post(`/manufacturers/${manufacturer.body.id}/deactivate`);
+
+    const after = await pmo.get("/me/tasks");
+    expect(after.body.some((t: { type: string }) => t.type === "REASSIGN_MANUFACTURER")).toBe(false);
   });
 });
