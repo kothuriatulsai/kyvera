@@ -39,6 +39,17 @@ export async function getProtoRequest(actor: Actor, id: string) {
 // Slice B (ADR 0015), Stage 4 - populated progressively (steps 15-19), each
 // write pre-checking layer A via a narrow scope select, same pattern as
 // every existing SOP write (ADR 0013 point 5).
+//
+// ADR 0018 (D1, Phase 4): every write below also calls `assertProjectActive`
+// now, for the same "every Project-scoped write" reason Phase 2 already
+// wired it into Tech Pack writes and membership. In practice none of these
+// three can ever actually hit it: each only proceeds while its own
+// ProtoRequest is unconfirmed, and `projectService.cancelProject`'s own
+// guard already refuses to cancel a Project with any unconfirmed
+// ProtoRequest - so a Project reachable by this code can never be
+// CANCELLED. Defense in depth, not currently reachable, same shape as
+// `userManagementService`'s own `assertNotLastActiveAdmin` comment on
+// `deactivateUser` - kept in case that guard's precondition ever changes.
 // ---------------------------------------------------------------------------
 
 // Layer A was already checked against a fresh read before the transaction
@@ -71,6 +82,7 @@ export async function assignManufacturer(
     throw new NotFoundError(`Proto Request ${protoRequestId} not found`);
   }
   await visibility.assertProjectVisible(actor, scope.projectId);
+  await visibility.assertProjectActive(scope.projectId);
 
   await manufacturerService.requireActiveManufacturer(input.manufacturerId);
 
@@ -115,6 +127,7 @@ export async function uploadPo(actor: Actor, protoRequestId: string, file: Uploa
     throw new NotFoundError(`Proto Request ${protoRequestId} not found`);
   }
   await visibility.assertProjectVisible(actor, scope.projectId);
+  await visibility.assertProjectActive(scope.projectId);
 
   if (!isAllowedAttachmentExtension(file.originalName)) {
     throw new ValidationError(`${file.originalName} has a file type that is not allowed`);
@@ -183,6 +196,7 @@ export async function confirmProtoRequest(
     throw new NotFoundError(`Proto Request ${protoRequestId} not found`);
   }
   await visibility.assertProjectVisible(actor, scope.projectId);
+  await visibility.assertProjectActive(scope.projectId);
 
   // U4: the client-side picker/typing checks are just UX - this is the one
   // that actually matters, since a direct API call bypasses those entirely.

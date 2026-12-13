@@ -167,25 +167,38 @@ shape (per the issue's own instruction) rather than inventing a new pattern:
   visible, read-only, to everyone who could already see it. Rendered
   "Cancelled by X on Y — reason", same `.notice`-banner treatment
   `TechPackDetailPage` already gives a voided TechPack. **Delivered in two
-  parts**: Phase 2 wires it into every Tech Pack write (create/upload
+  parts**: Phase 2 wired it into every Tech Pack write (create/upload
   version/remark/confirm/decide) and membership add/remove — the paths this
-  ADR's own new actions are most directly entangled with. Stage 4/5 (assign
-  manufacturer, upload PO, confirm Proto Request, assign/reconfirm/update/
-  complete Proto Work) are deliberately left for Phase 4, the same phase
-  that adds the task/Work-Queue exclusion below — both are a mechanical
-  sweep across files this ADR doesn't otherwise touch, better reviewed as
-  its own pass than mixed into the Project/TechPack cancel logic itself.
+  ADR's own new actions are most directly entangled with. Phase 4 extended
+  it to the rest of Stage 4/5 (assign manufacturer, upload PO, confirm
+  Proto Request, assign/reconfirm/update/complete Proto Work) - a
+  deliberately separate, later pass across files this ADR doesn't
+  otherwise touch, reviewed on its own rather than mixed into the
+  Project/TechPack cancel logic itself. In practice none of Phase 4's
+  seven checks can actually fire: each only proceeds while its own Proto
+  Request is unconfirmed or its own Proto Work isn't completed, and
+  `cancelProject`'s own guard already refuses to cancel a Project with
+  either - so a Project reachable by any of them can never be CANCELLED.
+  Defense in depth, proven by tests that force the state directly in the
+  database (bypassing the cancel endpoint) specifically to show the guard
+  still catches it, the same way `assertNotLastActiveAdmin`'s own
+  "defense in depth, not currently reachable" precedent is kept.
 - **Disappears from tasks and the Work Queue** (Phase 4): every task-list
-  and Work Queue query will additionally exclude `project.status ===
-  CANCELLED` — there is no existing precedent for this (`ProjectStatus.
-  COMPLETED` is defined in the schema today but nothing anywhere sets or
-  checks it yet, so this ADR is the first code that has to filter on
-  `Project.status` at all), so the filter has to be added at every
-  task/Work-Queue query by hand, not inferred from an existing pattern.
-  Until Phase 4 lands, a cancelled Project's stale tasks (if any existed at
-  the moment it was cancelled) remain visible, even though every write they'd
-  lead to is already blocked by `assertProjectActive` above - a dead link,
-  not a live gap.
+  query additionally excludes `project.status === CANCELLED` - the first
+  code anywhere to filter on `Project.status` at all (`ProjectStatus.
+  COMPLETED` is defined in the schema but nothing anywhere sets or checks
+  it yet). Added by hand to each of `designerTasks`/`engineeringTasks` (via
+  their shared `TechPackWhereInput` scope), `managementTasks` (stated
+  directly - MANAGEMENT is see-all, so there's no existing project-id scope
+  to piggyback on), and `projectRepository`'s own `findManyWithout*`
+  functions behind `pmoTasks`/`adminTasks`. The Work Queue itself
+  (`GET /proto-work`, and `pmoTasks`'s own `ASSIGN_MERCHANDISER`/
+  `findManyQueued` check) needed no change: a QUEUED or otherwise-
+  uncompleted Proto Work can never belong to a CANCELLED Project in the
+  first place, for the same reason the Stage 4/5 write freeze above is
+  unreachable - the cancel guard already requires every Proto Work
+  completed first. Reopening undoes this automatically, since the filter
+  reads `status` live on every request.
 - Confirmed via `ConfirmDialog`, required reason entered in the dialog's own
   body (same shape as Management's Reject).
 - New `NotificationType.PROJECT_CANCELLED`, recipients = every current
@@ -232,8 +245,8 @@ cancel itself might turn out to be a mistake. New `POST /projects/:id/reopen`
 - Unfreezes everything `assertProjectActive` was blocking — no special
   casing needed there, since that check already reads `status` live on
   every call; it simply stops throwing the moment `status` flips back.
-  Same reasoning covers Phase 4's task/Work-Queue exclusion once it lands:
-  the Project reappears automatically, because that filter is live too.
+  Same reasoning covers Phase 4's task/Work-Queue exclusion: the Project
+  reappears in tasks automatically, because that filter is live too.
 - New `NotificationType.PROJECT_REOPENED`, same recipients as
   `PROJECT_CANCELLED` (every current member, actor excluded, ADMIN never a
   recipient).

@@ -921,3 +921,268 @@ describe("REASSIGN_MANUFACTURER task (ADR 0018, N6)", () => {
     expect(after.body.some((t: { type: string }) => t.type === "REASSIGN_MANUFACTURER")).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Phase 4: assertProjectActive freezes Stage 4/5 writes too.
+//
+// Cancelling a Project is itself blocked while any unconfirmed ProtoRequest
+// or uncompleted ProtoWork exists (the cancel guard tested above), so none
+// of these seven checks can ever actually fire through the real API - by
+// the time any of them would run, the Project can't be CANCELLED. Each test
+// below forces the state directly in the DB (bypassing the cancel endpoint
+// entirely) specifically to prove the defense-in-depth check still catches
+// it, the same way a "should never happen" guard is normally proven.
+// ---------------------------------------------------------------------------
+
+async function forceCancelled(projectId: string, byId: string) {
+  await prisma.project.update({
+    where: { id: projectId },
+    data: { status: "CANCELLED", cancelReason: "forced for a defense-in-depth test", cancelledById: byId, cancelledAt: new Date() },
+  });
+}
+
+describe("Phase 4: assertProjectActive also freezes Stage 4/5 writes (ADR 0018, D1) [defense in depth]", () => {
+  it("409s assigning a manufacturer", async () => {
+    const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
+    const { agent: management } = await createTestUser(app, "MANAGEMENT");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, engineeringId);
+    const techPack = await createTechPack(designer, project.id);
+    await engineering.post(`/tech-packs/${techPack.id}/versions/1/confirm`).send({});
+    const decided = await management.post(`/tech-packs/${techPack.id}/versions/1/decision`).send({ decision: "APPROVED" });
+    const protoRequestId = decided.body.protoRequest.id as string;
+    const manufacturer = await pmo.post("/manufacturers").send({ name: `D1 P4 ${randomUUID()}` });
+    createdManufacturerIds.push(manufacturer.body.id);
+
+    await forceCancelled(project.id, pmoId);
+
+    const res = await pmo.post(`/proto-requests/${protoRequestId}/manufacturer`).send({ manufacturerId: manufacturer.body.id });
+    expect(res.status).toBe(409);
+  });
+
+  it("409s uploading a PO", async () => {
+    const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
+    const { agent: management } = await createTestUser(app, "MANAGEMENT");
+    const { agent: finance, id: financeId } = await createTestUser(app, "FINANCE");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, engineeringId);
+    await addMember(project.id, financeId);
+    const techPack = await createTechPack(designer, project.id);
+    await engineering.post(`/tech-packs/${techPack.id}/versions/1/confirm`).send({});
+    const decided = await management.post(`/tech-packs/${techPack.id}/versions/1/decision`).send({ decision: "APPROVED" });
+    const protoRequestId = decided.body.protoRequest.id as string;
+    const manufacturer = await pmo.post("/manufacturers").send({ name: `D1 P4 ${randomUUID()}` });
+    createdManufacturerIds.push(manufacturer.body.id);
+    await pmo.post(`/proto-requests/${protoRequestId}/manufacturer`).send({ manufacturerId: manufacturer.body.id });
+
+    await forceCancelled(project.id, pmoId);
+
+    const res = await finance.post(`/proto-requests/${protoRequestId}/po`).attach("files", Buffer.from("po"), "po.pdf");
+    expect(res.status).toBe(409);
+  });
+
+  it("409s confirming the Proto Request", async () => {
+    const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
+    const { agent: management } = await createTestUser(app, "MANAGEMENT");
+    const { agent: finance, id: financeId } = await createTestUser(app, "FINANCE");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, engineeringId);
+    await addMember(project.id, financeId);
+    const techPack = await createTechPack(designer, project.id);
+    await engineering.post(`/tech-packs/${techPack.id}/versions/1/confirm`).send({});
+    const decided = await management.post(`/tech-packs/${techPack.id}/versions/1/decision`).send({ decision: "APPROVED" });
+    const protoRequestId = decided.body.protoRequest.id as string;
+    const manufacturer = await pmo.post("/manufacturers").send({ name: `D1 P4 ${randomUUID()}` });
+    createdManufacturerIds.push(manufacturer.body.id);
+    await pmo.post(`/proto-requests/${protoRequestId}/manufacturer`).send({ manufacturerId: manufacturer.body.id });
+    await finance.post(`/proto-requests/${protoRequestId}/po`).attach("files", Buffer.from("po"), "po.pdf");
+
+    await forceCancelled(project.id, pmoId);
+
+    const res = await pmo.post(`/proto-requests/${protoRequestId}/confirm`).send({ agreedDeliveryDate: "2027-01-15" });
+    expect(res.status).toBe(409);
+  });
+
+  async function setUpQueuedProtoWork() {
+    const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
+    const { agent: management } = await createTestUser(app, "MANAGEMENT");
+    const { agent: finance, id: financeId } = await createTestUser(app, "FINANCE");
+    const { agent: merchandiser, id: merchandiserId } = await createTestUser(app, "MERCHANDISER");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, engineeringId);
+    await addMember(project.id, financeId);
+    await addMember(project.id, merchandiserId);
+    const techPack = await createTechPack(designer, project.id);
+    await engineering.post(`/tech-packs/${techPack.id}/versions/1/confirm`).send({});
+    const decided = await management.post(`/tech-packs/${techPack.id}/versions/1/decision`).send({ decision: "APPROVED" });
+    const protoRequestId = decided.body.protoRequest.id as string;
+    const manufacturer = await pmo.post("/manufacturers").send({ name: `D1 P4 ${randomUUID()}` });
+    createdManufacturerIds.push(manufacturer.body.id);
+    await pmo.post(`/proto-requests/${protoRequestId}/manufacturer`).send({ manufacturerId: manufacturer.body.id });
+    await finance.post(`/proto-requests/${protoRequestId}/po`).attach("files", Buffer.from("po"), "po.pdf");
+    const confirmed = await pmo.post(`/proto-requests/${protoRequestId}/confirm`).send({ agreedDeliveryDate: "2027-01-15" });
+    const protoWorkId = confirmed.body.protoWork.id as string;
+    return { pmo, pmoId, merchandiser, merchandiserId, project, protoWorkId };
+  }
+
+  it("409s assigning a merchandiser", async () => {
+    const { pmo, pmoId, merchandiserId, project, protoWorkId } = await setUpQueuedProtoWork();
+    await forceCancelled(project.id, pmoId);
+
+    expect((await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId })).status).toBe(409);
+  });
+
+  it("409s reconfirming the delivery date", async () => {
+    const { pmo, pmoId, merchandiser, merchandiserId, project, protoWorkId } = await setUpQueuedProtoWork();
+    await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId });
+    await forceCancelled(project.id, pmoId);
+
+    const res = await merchandiser.post(`/proto-work/${protoWorkId}/delivery-confirmations`).send({ deliveryDate: "2027-02-01" });
+    expect(res.status).toBe(409);
+  });
+
+  it("409s posting a chat update", async () => {
+    const { pmo, pmoId, merchandiser, merchandiserId, project, protoWorkId } = await setUpQueuedProtoWork();
+    await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId });
+    await forceCancelled(project.id, pmoId);
+
+    const res = await merchandiser.post(`/proto-work/${protoWorkId}/updates`).send({ body: "hello" });
+    expect(res.status).toBe(409);
+  });
+
+  it("409s completing the Proto Work", async () => {
+    const { pmo, pmoId, merchandiser, merchandiserId, project, protoWorkId } = await setUpQueuedProtoWork();
+    await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId });
+    await forceCancelled(project.id, pmoId);
+
+    const res = await merchandiser.post(`/proto-work/${protoWorkId}/complete`);
+    expect(res.status).toBe(409);
+  });
+});
+
+describe("Phase 4: a CANCELLED Project disappears from tasks (ADR 0018, D1)", () => {
+  it("PRODUCT_DESIGNER: CREATE_TECH_PACK clears once cancelled", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+
+    const before = await designer.get("/me/tasks");
+    expect(before.body.some((t: { type: string }) => t.type === "CREATE_TECH_PACK")).toBe(true);
+
+    await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "x" });
+
+    const after = await designer.get("/me/tasks");
+    expect(after.body.some((t: { type: string }) => t.type === "CREATE_TECH_PACK")).toBe(false);
+  });
+
+  it("PRODUCT_DESIGNER: UPLOAD_FIRST_VERSION clears once the Project is force-cancelled", async () => {
+    const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    const zeroVersionTechPack = await prisma.techPack.create({
+      data: { project: { connect: { id: project.id } }, createdBy: { connect: { id: designerId } } },
+    });
+    createdTechPackIds.push(zeroVersionTechPack.id);
+
+    const before = await designer.get("/me/tasks");
+    expect(before.body.some((t: { type: string }) => t.type === "UPLOAD_FIRST_VERSION")).toBe(true);
+
+    await forceCancelled(project.id, pmoId);
+
+    const after = await designer.get("/me/tasks");
+    expect(after.body.some((t: { type: string }) => t.type === "UPLOAD_FIRST_VERSION")).toBe(false);
+  });
+
+  it("ENGINEERING: REVIEW_VERSION clears once the Project is force-cancelled", async () => {
+    const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, engineeringId);
+    await createTechPack(designer, project.id);
+
+    const before = await engineering.get("/me/tasks");
+    expect(before.body.some((t: { type: string }) => t.type === "REVIEW_VERSION")).toBe(true);
+
+    await forceCancelled(project.id, pmoId);
+
+    const after = await engineering.get("/me/tasks");
+    expect(after.body.some((t: { type: string }) => t.type === "REVIEW_VERSION")).toBe(false);
+  });
+
+  it("MANAGEMENT: DECIDE_VERSION clears once the Project is force-cancelled", async () => {
+    const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+    const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
+    const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
+    const { agent: management } = await createTestUser(app, "MANAGEMENT");
+    const project = await createProject(pmo);
+    await addMember(project.id, designerId);
+    await addMember(project.id, engineeringId);
+    const techPack = await createTechPack(designer, project.id);
+    await engineering.post(`/tech-packs/${techPack.id}/versions/1/confirm`).send({});
+
+    // MANAGEMENT is see-all and unscoped here (no per-actor Project
+    // membership to filter by), so this file's *other* tests' own pending
+    // decisions are also in the list - match on this Tech Pack specifically,
+    // not just "any DECIDE_VERSION task exists at all".
+    const isThisOne = (t: { type: string; techPackId?: string }) =>
+      t.type === "DECIDE_VERSION" && t.techPackId === techPack.id;
+
+    const before = await management.get("/me/tasks");
+    expect(before.body.some(isThisOne)).toBe(true);
+
+    await forceCancelled(project.id, pmoId);
+
+    const after = await management.get("/me/tasks");
+    expect(after.body.some(isThisOne)).toBe(false);
+  });
+
+  it("PMO: WAITING_FOR_DESIGN and ADD_PRODUCT_DESIGNER clear once cancelled", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const project = await createProject(pmo);
+
+    const before = await pmo.get("/me/tasks");
+    expect(before.body.some((t: { type: string }) => t.type === "WAITING_FOR_DESIGN")).toBe(true);
+    expect(before.body.some((t: { type: string }) => t.type === "ADD_PRODUCT_DESIGNER")).toBe(true);
+
+    await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "x" });
+
+    const after = await pmo.get("/me/tasks");
+    expect(after.body.some((t: { type: string; projectId: string }) => t.type === "WAITING_FOR_DESIGN" && t.projectId === project.id)).toBe(false);
+    expect(after.body.some((t: { type: string; projectId: string }) => t.type === "ADD_PRODUCT_DESIGNER" && t.projectId === project.id)).toBe(false);
+  });
+
+  it("ADMIN: ADD_PMO clears once the Project is force-cancelled", async () => {
+    const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const project = await createProject(pmo);
+    // Simulates the only way a Project ends up with no active PMO member at
+    // all (ADR 0017 point 7's own migration-leftover/gap scenario) - remove
+    // the creator's membership row directly, bypassing removeMember's own
+    // last-PMO guard, same as that guard's own test fixtures do.
+    await prisma.projectMember.deleteMany({ where: { projectId: project.id, userId: pmoId } });
+
+    const before = await admin.get("/me/tasks");
+    expect(before.body.some((t: { type: string; projectId: string }) => t.type === "ADD_PMO" && t.projectId === project.id)).toBe(true);
+
+    await forceCancelled(project.id, pmoId);
+
+    const after = await admin.get("/me/tasks");
+    expect(after.body.some((t: { type: string; projectId: string }) => t.type === "ADD_PMO" && t.projectId === project.id)).toBe(false);
+  });
+});

@@ -46,10 +46,13 @@ export function findStatusById(id: string, db: Db = prisma) {
 // ADR 0017: PMO's own tasks are project-scoped now, like every other
 // non-see-all role's (`projectIds` - null for a see-all actor, i.e. ADMIN
 // calling this for its own ADD_PMO-adjacent bookkeeping, if ever).
+// ADR 0018 (D1, Phase 4): excludes CANCELLED - every task-list query does,
+// since a cancelled Project's tasks are moot and it's frozen anyway.
 export function findManyWithoutTechPacks(projectIds: string[] | null, db: Db = prisma) {
   return db.project.findMany({
     where: {
       techPacks: { none: {} },
+      status: { not: "CANCELLED" },
       ...(projectIds !== null ? { id: { in: projectIds } } : {}),
     },
     select: { id: true, code: true, name: true, createdAt: true },
@@ -61,11 +64,12 @@ export function findManyWithoutTechPacks(projectIds: string[] | null, db: Db = p
 // of* (ADR 0017 - PMO is no longer see-all) with no active PRODUCT_DESIGNER
 // member. Independent of Tech Pack state on purpose: a Project can already
 // have an active Tech Pack and still need this, if its only designer was
-// removed or deactivated since.
+// removed or deactivated since. Excludes CANCELLED (ADR 0018, D1, Phase 4).
 export function findManyWithoutActiveDesigner(projectIds: string[] | null, db: Db = prisma) {
   return db.project.findMany({
     where: {
       members: { none: { user: { role: "PRODUCT_DESIGNER", isActive: true } } },
+      status: { not: "CANCELLED" },
       ...(projectIds !== null ? { id: { in: projectIds } } : {}),
     },
     select: { id: true, code: true, name: true, createdAt: true },
@@ -76,10 +80,11 @@ export function findManyWithoutActiveDesigner(projectIds: string[] | null, db: D
 // ADR 0017 point 7: ADMIN's safety-net task - every Project with no active
 // PMO member at all. Always unscoped (`null`) - only ADMIN (see-all) calls
 // this, and the whole point is to catch a Project nobody with PMO
-// visibility can even see is missing one.
+// visibility can even see is missing one. Excludes CANCELLED (ADR 0018,
+// D1, Phase 4) - nobody needs a PMO added to a Project that's over.
 export function findManyWithoutActivePmo(db: Db = prisma) {
   return db.project.findMany({
-    where: { members: { none: { user: { role: "PMO", isActive: true } } } },
+    where: { members: { none: { user: { role: "PMO", isActive: true } } }, status: { not: "CANCELLED" } },
     select: { id: true, code: true, name: true, createdAt: true },
     orderBy: { createdAt: "desc" },
   });
@@ -92,11 +97,13 @@ export function findManyWithoutActivePmo(db: Db = prisma) {
 // version above: a Management rejection always creates a live successor
 // TechPack in the same transaction it voids the old one (ADR 0006/0009),
 // and that successor already gets its own UPLOAD_FIRST_VERSION task once
-// it exists - this must not also fire for a Project mid-revision.
+// it exists - this must not also fire for a Project mid-revision. Excludes
+// CANCELLED (ADR 0018, D1, Phase 4).
 export function findManyWithoutActiveTechPack(projectIds: string[] | null, db: Db = prisma) {
   return db.project.findMany({
     where: {
       techPacks: { none: { voidedAt: null } },
+      status: { not: "CANCELLED" },
       ...(projectIds !== null ? { id: { in: projectIds } } : {}),
     },
     select: { id: true, code: true, name: true, createdAt: true },

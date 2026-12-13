@@ -77,12 +77,23 @@ export async function getProtoWork(actor: Actor, id: string) {
 // (ADR 0015), but it still has to point at someone who can actually see
 // this Project at all. Reassignment before completion is allowed (the SOP
 // doesn't forbid it, and PMO may need to rebalance workload).
+//
+// ADR 0018 (D1, Phase 4): every write in this file also calls
+// `assertProjectActive` now, for the same "every Project-scoped write"
+// reason Phase 2 already wired it into Tech Pack writes and membership.
+// None of the four below can actually hit it in practice: each only
+// proceeds while its own ProtoWork isn't COMPLETED, and
+// `projectService.cancelProject`'s own guard already refuses to cancel a
+// Project with any uncompleted ProtoWork - so a Project reachable by this
+// code can never be CANCELLED. Defense in depth, not currently reachable,
+// same shape as `protoRequestService`'s own version of this note.
 export async function assignMerchandiser(actor: Actor, protoWorkId: string, merchandiserId: string) {
   const scope = await protoWorkRepository.findScopeById(protoWorkId);
   if (!scope) {
     throw new NotFoundError(`Proto Work ${protoWorkId} not found`);
   }
   await visibility.assertProjectVisible(actor, scope.projectId);
+  await visibility.assertProjectActive(scope.projectId);
 
   const target = await userRepository.findSafeById(merchandiserId);
   if (!target) {
@@ -134,6 +145,7 @@ export async function addDeliveryConfirmation(
     throw new NotFoundError(`Proto Work ${protoWorkId} not found`);
   }
   await visibility.assertProjectVisible(actor, scope.projectId);
+  await visibility.assertProjectActive(scope.projectId);
 
   // U4: the client-side picker/typing checks are just UX - this is the one
   // that actually matters, since a direct API call bypasses those entirely.
@@ -178,6 +190,7 @@ export async function addUpdate(actor: Actor, protoWorkId: string, input: AddPro
     throw new NotFoundError(`Proto Work ${protoWorkId} not found`);
   }
   await visibility.assertProjectVisible(actor, scope.projectId);
+  await visibility.assertProjectActive(scope.projectId);
   assertIsAssignedMerchandiser(actor, scope);
   if (scope.status === "COMPLETED") {
     throw new ConflictError(`Proto Work ${protoWorkId} is already completed`);
@@ -209,6 +222,7 @@ export async function completeProtoWork(actor: Actor, protoWorkId: string) {
     throw new NotFoundError(`Proto Work ${protoWorkId} not found`);
   }
   await visibility.assertProjectVisible(actor, scope.projectId);
+  await visibility.assertProjectActive(scope.projectId);
 
   return prisma.$transaction(async (tx) => {
     const protoWork = await protoWorkRepository.lockById(protoWorkId, tx);
