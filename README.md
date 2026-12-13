@@ -280,6 +280,19 @@ so a misconfigured env can't truncate the wrong database. No separate setup
 step is needed beyond having Postgres reachable - `npm run test` provisions
 the test database itself.
 
+**Every test file is responsible for deleting everything it creates** (see
+`tests/helpers/cleanup.ts`/`tests/helpers/auth.ts`), and a failure to do so
+is loud, not silent: if a file's own `afterAll` cleanup throws partway
+through, the error names what it was trying to remove and fails that file's
+run. As a backstop against the other failure mode - a test that creates a
+row and simply never tracks it for cleanup at all, so nothing ever throws -
+a global check after the whole suite finishes queries every table's row
+count and fails the run if any table still has rows in it, naming which
+ones. Either way, a leftover-rows failure means some earlier test file's
+tests may have silently run against data a different test left behind, or
+a later file's tests already have - treat it as a real bug, not a flake to
+retry past.
+
 ### Manual smoke testing
 
 Manual testing in the browser must never run against the dev database
