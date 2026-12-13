@@ -27,6 +27,16 @@ enum ApprovalDecision {
   @@map("approval_decision")
 }
 
+// ADR 0018 (D1): which of TechPack's two void paths produced voidedAt/
+// voidedById/voidReason - Management's rejection (existing, SOP §13) or the
+// new standalone cancel (PRODUCT_DESIGNER/ADMIN, before Management decides).
+enum TechPackVoidKind {
+  REJECTED
+  CANCELLED
+
+  @@map("tech_pack_void_kind")
+}
+
 model User {
   id                 String    @id @default(uuid()) @db.Uuid
   name               String
@@ -249,6 +259,13 @@ model TechPack {
   voidedById String?   @map("voided_by") @db.Uuid
   voidedBy   User?     @relation("TechPackVoider", fields: [voidedById], references: [id], onDelete: Restrict)
   voidReason String?   @map("void_reason")
+  // ADR 0018 (D1): disambiguates the two ways this can happen for display -
+  // "Voided by Management (rejected)" vs "Cancelled by <designer> - reason".
+  // A real column rather than inferring it from `supersededBy` existing,
+  // because a REJECTED successor's own zero-version TechPack can later be
+  // hard-deleted on its own (unrelated action), which would silently flip
+  // the inferred answer for the original row.
+  voidedVia TechPackVoidKind? @map("voided_via")
 
   // Points from the new TechPack back at the one it replaced. Unique: a
   // voided TechPack has at most one successor.
@@ -576,6 +593,7 @@ enum NotificationType {
 
   // ADR 0018 (D1).
   PROJECT_CANCELLED
+  TECH_PACK_CANCELLED
 
   @@map("notification_type")
 }

@@ -161,20 +161,31 @@ shape (per the issue's own instruction) rather than inventing a new pattern:
 - No cascade: cancelling never touches a child row's own state. The
   Project's `CANCELLED` status is the single, prominent signal; nothing is
   synthetically voided to match it (see Alternatives).
-- **Frozen, not hidden**: once `CANCELLED`, every Project-scoped write
-  (membership, Tech Pack creation/versions/remarks/confirm/decide, Stage
-  4/5 actions) is blocked by a new `assertProjectActive` check alongside
-  the existing `assertProjectVisible` — reads are untouched, so the Project
-  stays fully visible, read-only, to everyone who could already see it.
-  Rendered "Cancelled by X on Y — reason", same `.notice`-banner treatment
-  `TechPackDetailPage` already gives a voided TechPack.
-- **Disappears from tasks and the Work Queue**: every task-list and
-  Work Queue query additionally excludes `project.status === CANCELLED` —
-  there is no existing precedent for this (`ProjectStatus.COMPLETED` is
-  defined in the schema today but nothing anywhere sets or checks it yet,
-  so this ADR is the first code that has to filter on `Project.status` at
-  all) — so the filter is added at every task/Work-Queue query, not
-  inferred from an existing pattern.
+- **Frozen, not hidden**: once `CANCELLED`, every Project-scoped write is
+  blocked by a new `assertProjectActive` check alongside the existing
+  `assertProjectVisible` — reads are untouched, so the Project stays fully
+  visible, read-only, to everyone who could already see it. Rendered
+  "Cancelled by X on Y — reason", same `.notice`-banner treatment
+  `TechPackDetailPage` already gives a voided TechPack. **Delivered in two
+  parts**: Phase 2 wires it into every Tech Pack write (create/upload
+  version/remark/confirm/decide) and membership add/remove — the paths this
+  ADR's own new actions are most directly entangled with. Stage 4/5 (assign
+  manufacturer, upload PO, confirm Proto Request, assign/reconfirm/update/
+  complete Proto Work) are deliberately left for Phase 4, the same phase
+  that adds the task/Work-Queue exclusion below — both are a mechanical
+  sweep across files this ADR doesn't otherwise touch, better reviewed as
+  its own pass than mixed into the Project/TechPack cancel logic itself.
+- **Disappears from tasks and the Work Queue** (Phase 4): every task-list
+  and Work Queue query will additionally exclude `project.status ===
+  CANCELLED` — there is no existing precedent for this (`ProjectStatus.
+  COMPLETED` is defined in the schema today but nothing anywhere sets or
+  checks it yet, so this ADR is the first code that has to filter on
+  `Project.status` at all), so the filter has to be added at every
+  task/Work-Queue query by hand, not inferred from an existing pattern.
+  Until Phase 4 lands, a cancelled Project's stale tasks (if any existed at
+  the moment it was cancelled) remain visible, even though every write they'd
+  lead to is already blocked by `assertProjectActive` above - a dead link,
+  not a live gap.
 - Confirmed via `ConfirmDialog`, required reason entered in the dialog's own
   body (same shape as Management's Reject).
 - New `NotificationType.PROJECT_CANCELLED`, recipients = every current

@@ -292,6 +292,12 @@ export interface TechPackDetail {
   voidedById: string | null;
   voidedBy: UserSummary | null;
   voidReason: string | null;
+  /** ADR 0018 (D1): which of the two void paths produced the three fields
+   * above - `null` unless `voidedAt` is set. Drives the display ("Voided by
+   * Management (rejected)" vs "Cancelled by X - reason") - not inferred from
+   * `supersededBy`, since a REJECTED successor can later be hard-deleted on
+   * its own, which would otherwise silently flip the inferred answer. */
+  voidedVia: "REJECTED" | "CANCELLED" | null;
   supersedesId: string | null;
   supersedes: { id: string; code: string } | null;
   /** The TechPack that replaced this one, if Management rejected it. */
@@ -343,8 +349,12 @@ export interface TechPackListItem {
   voidedAt: string | null;
   voidedById: string | null;
   voidReason: string | null;
+  /** ADR 0018 (D1) - see `TechPackDetail.voidedVia`. */
+  voidedVia: "REJECTED" | "CANCELLED" | null;
   /** The TechPack this one replaced, if Management rejected it. */
   supersedesId: string | null;
+  /** ADR 0018 (D1) - see `TechPackDetail.canDelete`. */
+  canDelete: boolean;
 }
 
 /**
@@ -712,6 +722,7 @@ export const NOTIFICATION_TYPES = [
   "PROTO_WORK_COMPLETED",
   // ADR 0018 (D1).
   "PROJECT_CANCELLED",
+  "TECH_PACK_CANCELLED",
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
