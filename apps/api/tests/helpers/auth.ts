@@ -70,7 +70,20 @@ export async function createTestUser(
  * what I made" call site for them to live at.
  */
 export async function cleanupTestUsers() {
-  await prisma.notification.deleteMany({ where: { recipientId: { in: createdUserIds } } });
-  await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
+  try {
+    await prisma.notification.deleteMany({ where: { recipientId: { in: createdUserIds } } });
+    await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
+  } catch (err) {
+    // Loud, not silent (CLAUDE.md): a failed cleanup must fail the run, not
+    // just log and move on - the ids are kept (not cleared below) so the
+    // leftover rows they point at are still identifiable by whoever reads
+    // this error, and globalSetup's teardown check catches the rows
+    // themselves even if this specific message is missed.
+    throw new Error(
+      `cleanupTestUsers failed - ${createdUserIds.length} test user id(s) and/or their notifications were ` +
+        `NOT removed and may be left in the database for a later test file to trip over. Original error: ${String(err)}`,
+      { cause: err },
+    );
+  }
   createdUserIds.length = 0;
 }

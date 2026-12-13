@@ -16,6 +16,27 @@ export async function cleanupSopFixtures(opts: {
   techPackIds: string[];
   manufacturerIds?: string[];
 }) {
+  try {
+    await cleanupSopFixturesOrThrow(opts);
+  } catch (err) {
+    // Loud, not silent (CLAUDE.md): whichever step failed, say so and name
+    // exactly what this call was trying to remove - globalSetup's teardown
+    // check is the backstop that still catches the leftover rows even if
+    // this message gets missed in a long log.
+    throw new Error(
+      `cleanupSopFixtures failed partway through - some of projects=[${opts.projectIds.join(", ")}] ` +
+        `techPacks=[${opts.techPackIds.join(", ")}] manufacturers=[${(opts.manufacturerIds ?? []).join(", ")}] ` +
+        `may be left in the database for a later test file to trip over. Original error: ${String(err)}`,
+      { cause: err },
+    );
+  }
+}
+
+async function cleanupSopFixturesOrThrow(opts: {
+  projectIds: string[];
+  techPackIds: string[];
+  manufacturerIds?: string[];
+}) {
   const { projectIds, techPackIds, manufacturerIds = [] } = opts;
 
   const tpAttachments = await prisma.attachment.findMany({

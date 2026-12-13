@@ -33,7 +33,47 @@ export default async function setup() {
     // The test database itself is left in place (truncated, not dropped) -
     // the next run's setup() truncates it again, and leaving it avoids
     // re-running `migrate deploy` from scratch every time.
+    await assertNoLeftoverRows(testDatabaseUrl);
   };
+}
+
+// Every test file is responsible for deleting everything it created (see
+// tests/helpers/cleanup.ts and tests/helpers/auth.ts, both of which now
+// fail loudly, naming what they were trying to remove, if a step throws).
+// This is the backstop for the other failure mode those can't catch on
+// their own: a test that creates a row and simply never tracks it for
+// cleanup at all - no error, just a row quietly left behind for some
+// later, unrelated test to trip over (exactly what happened once already -
+// see ADR 0018's own journal entry). Dynamic, not a hardcoded table list,
+// so a table added by a later slice is covered automatically.
+async function assertNoLeftoverRows(testDatabaseUrl: string) {
+  const adapter = new PrismaPg({ connectionString: testDatabaseUrl });
+  const prisma = new PrismaClient({ adapter });
+  try {
+    const tables = await prisma.$queryRaw<{ tablename: string }[]>`
+      SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename != '_prisma_migrations'
+    `;
+
+    const leftovers: string[] = [];
+    for (const { tablename } of tables) {
+      const [{ count }] = await prisma.$queryRawUnsafe<{ count: bigint }[]>(
+        `SELECT count(*)::bigint AS count FROM "${tablename}"`,
+      );
+      if (count > 0n) {
+        leftovers.push(`${tablename} (${count})`);
+      }
+    }
+
+    if (leftovers.length > 0) {
+      throw new Error(
+        `Test run finished but left rows behind in: ${leftovers.join(", ")}. Some test file's afterAll either ` +
+          `threw before cleaning up, or never tracked what it created for cleanup at all - find it before ` +
+          `trusting this run's results, since a later file's tests may have silently run against polluted data.`,
+      );
+    }
+  } finally {
+    await prisma.$disconnect();
+  }
 }
 
 async function ensureDatabaseExists(testDatabaseUrl: string) {
