@@ -29,6 +29,9 @@ const detailInclude = {
 const listInclude = {
   project: { select: { id: true, code: true, name: true } },
   createdBy: { select: safeUserSelect },
+  // ADR 0018 (D1): `techPackService` turns this into `canDelete` (true only
+  // when zero versions exist) rather than exposing the raw count.
+  _count: { select: { versions: true } },
 } satisfies Prisma.TechPackInclude;
 
 export function findMany(where: Prisma.TechPackWhereInput, db: Db = prisma) {
@@ -52,18 +55,36 @@ export function findActiveByProjectAndPhase(projectId: string, phase: ProjectPha
   return db.techPack.findFirst({ where: { projectId, phase, voidedAt: null } });
 }
 
+// ADR 0018 (D1): a Project may be hard-deleted only if zero TechPack rows
+// exist for it, ever (even voided ones count as history) - ProtoRequest/
+// ProtoWork are unreachable without a TechPack existing first, so they need
+// no separate check.
+export function existsForProject(projectId: string, db: Db = prisma) {
+  return db.techPack.findFirst({ where: { projectId }, select: { id: true } }).then((row) => row !== null);
+}
+
+// ADR 0018 (D1): a TechPack may be hard-deleted only if it has zero
+// TechPackVersion rows (nothing uploaded yet).
+export function hasAnyVersion(techPackId: string, db: Db = prisma) {
+  return db.techPackVersion
+    .findFirst({ where: { techPackId }, select: { id: true } })
+    .then((row) => row !== null);
+}
+
 export function create(data: Prisma.TechPackCreateInput, db: Db = prisma) {
   return db.techPack.create({ data });
 }
 
-// Management's rejection path (SOP Stage 3). Void traceability lives on the
-// row itself (ADR 0006 point 3) even though the full decision record - who,
-// when, the rest of the notes - is also on the TechPackApproval row that
-// triggers this; the two aren't redundant, this copy is for "why was this
-// voided" as a direct column read.
+// Void traceability lives on the row itself (ADR 0006 point 3) even though
+// the full decision record - who, when, the rest of the notes - is also on
+// the TechPackApproval row for a rejection; the two aren't redundant, this
+// copy is for "why was this voided" as a direct column read. Shared by both
+// void paths (ADR 0018, D1) - `voidedVia` is what tells them apart on
+// display, since a rejection also creates a successor and a cancel never
+// does, which the caller handles separately either way.
 export function voidTechPack(
   id: string,
-  data: { voidedById: string; voidReason: string },
+  data: { voidedById: string; voidReason: string; voidedVia: "REJECTED" | "CANCELLED" },
   db: Db = prisma,
 ) {
   return db.techPack.update({
@@ -72,8 +93,16 @@ export function voidTechPack(
       voidedAt: new Date(),
       voidedBy: { connect: { id: data.voidedById } },
       voidReason: data.voidReason,
+      voidedVia: data.voidedVia,
     },
   });
+}
+
+// ADR 0018 (D1): hard delete, allowed only once the service has confirmed
+// zero TechPackVersion rows exist (`hasAnyVersion` above) - no bookkeeping
+// rows to clear first, since a zero-version TechPack has no other children.
+export function remove(id: string, db: Db = prisma) {
+  return db.techPack.delete({ where: { id } });
 }
 
 // Locks the row for the life of the enclosing transaction so a concurrent

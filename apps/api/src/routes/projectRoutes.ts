@@ -38,3 +38,9 @@ projectRoutes.post(
   requireRole("PMO", "ADMIN"),
   projectController.removeMember,
 );
+
+// ADR 0018 (D1): same PMO/ADMIN gate as everything else here - cancelling
+// or deleting a Project is a planning decision, not a sign-off adjudication
+// (no ADR 0009 carve-out needed).
+projectRoutes.post("/:id/cancel", requireRole("PMO", "ADMIN"), projectController.cancelProject);
+projectRoutes.delete("/:id", requireRole("PMO", "ADMIN"), projectController.deleteProject);

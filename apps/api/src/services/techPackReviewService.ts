@@ -7,9 +7,13 @@ import { prisma } from "../repositories/prismaClient";
 import * as notificationService from "./notificationService";
 import type { Actor } from "./tokenService";
 import * as visibility from "./visibility";
-import { ConflictError, NotFoundError, ValidationError } from "./errors";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "./errors";
 
 const MAX_REMARK_BODY_LENGTH = 5000;
+
+// ADR 0018 (D1): the remark soft-delete window - a quick "oops, fix my
+// typo" undo, not a general editing grace period.
+const REMARK_DELETE_WINDOW_MS = 15 * 60 * 1000;
 
 export interface AddTechPackRemarkInput {
   body: string;
@@ -37,7 +41,8 @@ export async function addTechPackRemark(
   versionNumber: number,
   input: AddTechPackRemarkInput,
 ) {
-  await visibility.assertTechPackVisibleById(actor, techPackId);
+  const projectId = await visibility.assertTechPackVisibleById(actor, techPackId);
+  await visibility.assertProjectActive(projectId);
 
   const body = input.body.trim();
   if (body === "") {
@@ -85,7 +90,13 @@ export async function listTechPackRemarks(actor: Actor, techPackId: string, vers
   if (!visibility.remarksVisibleTo(actor.role)) {
     return [];
   }
-  return techPackRemarkRepository.findByVersion(version.id);
+  const remarks = await techPackRemarkRepository.findByVersion(version.id);
+  return Promise.all(
+    remarks.map(async (remark) => ({
+      ...remark,
+      canDelete: await isRemarkDeletableBy(actor, remark, version.techPack, techPackId, versionNumber),
+    })),
+  );
 }
 
 // Engineering's sign-off (SOP Stage 3). Row-locks the TechPack (ADR 0006 point
@@ -93,7 +104,8 @@ export async function listTechPackRemarks(actor: Actor, techPackId: string, vers
 // that would otherwise make `versionNumber` stop being the latest version
 // underneath it, or a concurrent confirm of the same version.
 export async function confirmTechPackVersion(actor: Actor, techPackId: string, versionNumber: number) {
-  await visibility.assertTechPackVisibleById(actor, techPackId);
+  const projectId = await visibility.assertTechPackVisibleById(actor, techPackId);
+  await visibility.assertProjectActive(projectId);
   const confirmedById = actor.id;
 
   try {
@@ -154,4 +166,80 @@ export async function confirmTechPackVersion(actor: Actor, techPackId: string, v
     }
     throw err;
   }
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0018 (D1): remark soft-delete.
+// ---------------------------------------------------------------------------
+
+type RemarkLike = {
+  id: string;
+  techPackVersionId: string;
+  authorId: string;
+  createdAt: Date;
+  deletedAt: Date | null;
+};
+
+// Author only, within the window, and only if nothing has happened on the
+// version since - no later remark (by anyone), no confirmation, and no
+// newer version uploaded to the TechPack. Also false once the TechPack is
+// voided (matches `canRemark`'s own gate) or once already deleted. No ADMIN
+// exemption (ADR 0009's reasoning extended) - an author who happens to be
+// ADMIN is treated exactly like any other author, nothing more.
+async function isRemarkDeletableBy(
+  actor: Actor,
+  remark: RemarkLike,
+  techPack: { voidedAt: Date | null },
+  techPackId: string,
+  versionNumber: number,
+): Promise<boolean> {
+  if (remark.deletedAt || techPack.voidedAt || remark.authorId !== actor.id) return false;
+  if (Date.now() - remark.createdAt.getTime() > REMARK_DELETE_WINDOW_MS) return false;
+
+  const latestVersion = await techPackVersionRepository.findLatestByTechPack(techPackId);
+  if (latestVersion?.versionNumber !== versionNumber) return false;
+
+  const [laterRemark, confirmation] = await Promise.all([
+    prisma.techPackRemark.findFirst({
+      where: {
+        techPackVersionId: remark.techPackVersionId,
+        id: { not: remark.id },
+        createdAt: { gte: remark.createdAt },
+      },
+      select: { id: true },
+    }),
+    techPackConfirmationRepository.findByVersion(latestVersion.id),
+  ]);
+  return !laterRemark && !confirmation;
+}
+
+export async function deleteTechPackRemark(
+  actor: Actor,
+  techPackId: string,
+  versionNumber: number,
+  remarkId: string,
+) {
+  const projectId = await visibility.assertTechPackVisibleById(actor, techPackId);
+  await visibility.assertProjectActive(projectId);
+
+  const version = await findVersionOrThrow(techPackId, versionNumber);
+
+  const remark = await techPackRemarkRepository.findById(remarkId);
+  if (!remark || remark.techPackVersionId !== version.id) {
+    throw new NotFoundError(`Remark ${remarkId} not found`);
+  }
+  if (remark.authorId !== actor.id) {
+    throw new ForbiddenError("Only the author may delete this remark");
+  }
+  if (remark.deletedAt) {
+    throw new ConflictError("This remark has already been deleted");
+  }
+  if (!(await isRemarkDeletableBy(actor, remark, version.techPack, techPackId, versionNumber))) {
+    throw new ConflictError(
+      "This remark can no longer be deleted - the 15-minute window has passed, or something has happened on " +
+        "this version since (a later remark, a confirmation, or a new version)",
+    );
+  }
+
+  return techPackRemarkRepository.softDelete(remarkId, actor.id);
 }

@@ -1,5 +1,6 @@
 import { Prisma, type UserRole } from "@prisma/client";
 import * as userRepository from "../repositories/userRepository";
+import { prisma } from "../repositories/prismaClient";
 import { normalizeEmail } from "./authService";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "./errors";
 import { generateTemporaryPassword, hashPassword } from "./passwordService";
@@ -43,7 +44,7 @@ export async function createUser(input: CreateUserInput) {
       passwordChangedAt: new Date(),
       mustChangePassword: true,
     });
-    return { user, temporaryPassword };
+    return { user: await withCanDelete(user), temporaryPassword };
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
       throw new ConflictError("A user with that email already exists");
@@ -52,8 +53,19 @@ export async function createUser(input: CreateUserInput) {
   }
 }
 
-export function listUsers() {
-  return userRepository.findMany();
+// ADR 0018 (D1, N4): `canDelete` is true only if zero rows exist across
+// every history-bearing relation `userRepository.hasHistory` checks -
+// almost never true past day one. Not the schema's own `onDelete:
+// Restrict`'s problem to solve here - this is the up-front check the ADR's
+// general rule asks for, so the web app never offers a Delete button that
+// would 409.
+async function withCanDelete<T extends { id: string }>(user: T): Promise<T & { canDelete: boolean }> {
+  return { ...user, canDelete: !(await userRepository.hasHistory(user.id)) };
+}
+
+export async function listUsers() {
+  const users = await userRepository.findMany();
+  return Promise.all(users.map(withCanDelete));
 }
 
 async function requireUser(id: string) {
@@ -82,7 +94,7 @@ export async function changeRole(targetId: string, role: UserRole) {
   if (role !== "ADMIN") {
     await assertNotLastActiveAdmin(user);
   }
-  return userRepository.updateRole(targetId, role);
+  return withCanDelete(await userRepository.updateRole(targetId, role));
 }
 
 export async function deactivateUser(actorId: string, targetId: string) {
@@ -102,12 +114,44 @@ export async function deactivateUser(actorId: string, targetId: string) {
   // already outstanding - resolveActor's isActive check would eventually
   // catch those too, but a refresh could otherwise still mint a fresh one.
   await sessionService.revokeAllForUser(targetId);
-  return deactivated;
+  return withCanDelete(deactivated);
 }
 
 export async function reactivateUser(targetId: string) {
   await requireUser(targetId);
-  return userRepository.setActive(targetId, true);
+  return withCanDelete(await userRepository.setActive(targetId, true));
+}
+
+/**
+ * ADR 0018 (D1, N4): hard delete, allowed only if `canDelete` is true -
+ * never reachable for a user who has done anything at all, by design (see
+ * `userRepository.hasHistory`). ADMIN-only (matches `/users`'s own gate),
+ * can't target yourself (same self-protection as `deactivateUser`), and
+ * the last-active-admin guard applies here too - deleting the only active
+ * admin would be exactly as bad as deactivating them.
+ */
+export async function deleteUser(actorId: string, targetId: string): Promise<void> {
+  if (actorId === targetId) {
+    throw new ForbiddenError("You may not delete your own account");
+  }
+  const user = await requireUser(targetId);
+  await assertNotLastActiveAdmin(user);
+
+  if (await userRepository.hasHistory(targetId)) {
+    throw new ConflictError(`${user.name} has history and cannot be deleted - deactivate instead`);
+  }
+
+  try {
+    await prisma.$transaction((tx) => userRepository.remove(targetId, tx));
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {
+      throw new NotFoundError(`User ${targetId} not found`);
+    }
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2003") {
+      throw new ConflictError(`${user.name} has history and cannot be deleted - deactivate instead`);
+    }
+    throw err;
+  }
 }
 
 /**
@@ -126,5 +170,5 @@ export async function resetPassword(targetId: string) {
   // ADR 0012: same reasoning as deactivation - a reset must end every
   // session logged in under the old password immediately.
   await sessionService.revokeAllForUser(targetId);
-  return { user, temporaryPassword };
+  return { user: await withCanDelete(user), temporaryPassword };
 }

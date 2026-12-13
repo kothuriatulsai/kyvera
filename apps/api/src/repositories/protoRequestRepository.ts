@@ -152,3 +152,14 @@ export function findManyForFinanceTasks(projectIds: string[] | null, db: Db = pr
     select: pmoTaskSelect,
   });
 }
+
+// ADR 0018 (D1): Project cancel's own guard - a confirmed manufacturer
+// order is an external commitment (a PO's been issued) and has to be
+// properly closed out first, not vanished out from under whoever's relying
+// on it.
+export function findManyUnconfirmedByProject(projectId: string, db: Db = prisma) {
+  return db.protoRequest.findMany({
+    where: { projectId, confirmedAt: null },
+    select: { id: true, code: true },
+  });
+}

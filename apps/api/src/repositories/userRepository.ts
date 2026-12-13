@@ -89,3 +89,54 @@ export function countActiveAdmins(db: Db = prisma) {
 export function findActiveIdsByRole(role: UserRole, db: Db = prisma) {
   return db.user.findMany({ where: { role, isActive: true }, select: { id: true } });
 }
+
+// ADR 0018 (D1, N4): every relation on `User` that represents something
+// this person *did* - as opposed to something that merely happened to them
+// (`sessions`, cascaded automatically at the DB level; `notifications`
+// received, cleared as bookkeeping by `remove` below, not counted here).
+// Any single row in any of these blocks a hard delete. If a relation is
+// ever added to `User` and not added here, `deleteUser`'s own real
+// `DELETE` attempt is the backstop - see the ADR's general rule.
+export async function hasHistory(id: string, db: Db = prisma): Promise<boolean> {
+  const row = await db.user.findUnique({
+    where: { id },
+    select: {
+      _count: {
+        select: {
+          projectsCreated: true,
+          projectsCancelled: true,
+          techPacksCreated: true,
+          techPacksVoided: true,
+          techPackVersionsUploaded: true,
+          techPackRemarks: true,
+          techPackRemarksDeleted: true,
+          techPackConfirmations: true,
+          techPackApprovals: true,
+          attachmentsUploaded: true,
+          projectMemberships: true,
+          projectMembersAdded: true,
+          projectMemberHistoryFor: true,
+          projectMemberHistoryBy: true,
+          manufacturersCreated: true,
+          manufacturerAssignments: true,
+          protoRequestConfirmations: true,
+          protoWorkAssignedTo: true,
+          protoWorkAssignedBy: true,
+          protoWorkCompletions: true,
+          protoWorkDeliveryConfirmed: true,
+          protoWorkUpdatesAuthored: true,
+        },
+      },
+    },
+  });
+  if (!row) return false;
+  return Object.values(row._count).some((count) => count > 0);
+}
+
+// ADR 0018 (D1, N4): hard delete. `sessions` cascade at the DB level
+// automatically; `notifications` received are bookkeeping, cleared here in
+// the same transaction, since being notified of something isn't this
+// user's own history.
+export function remove(id: string, tx: Prisma.TransactionClient) {
+  return tx.notification.deleteMany({ where: { recipientId: id } }).then(() => tx.user.delete({ where: { id } }));
+}

@@ -31,7 +31,9 @@ async function notify(
     | "PROTO_REQUEST_PO_UPLOADED"
     | "PROTO_WORK_QUEUED"
     | "PROTO_WORK_ASSIGNED"
-    | "PROTO_WORK_COMPLETED",
+    | "PROTO_WORK_COMPLETED"
+    | "PROJECT_CANCELLED"
+    | "TECH_PACK_CANCELLED",
   message: string,
   link: string,
 ) {
@@ -58,6 +60,14 @@ async function projectMemberIdsByRole(
 async function activeIdsByRole(tx: Prisma.TransactionClient, role: "MANAGEMENT"): Promise<string[]> {
   const rows = await userRepository.findActiveIdsByRole(role, tx);
   return rows.map((row) => row.id);
+}
+
+// ADR 0018 (D1): every current member, regardless of role - cancelling a
+// Project ends the whole thing for everyone on it, not just whoever owns a
+// specific task.
+async function allProjectMemberIds(tx: Prisma.TransactionClient, projectId: string): Promise<string[]> {
+  const rows = await projectMemberRepository.findByProject(projectId, tx);
+  return rows.map((row) => row.userId);
 }
 
 // A new TechPack (v1) or a new version on an existing one - Engineering's
@@ -313,6 +323,46 @@ export async function notifyProtoWorkCompleted(
     "PROTO_WORK_COMPLETED",
     `${protoWorkCode} marked complete.`,
     `/proto-work/${protoWorkId}`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0018 (D1) - delete vs. cancel/void.
+// ---------------------------------------------------------------------------
+
+// A cancelled Project stays visible, read-only, to its members (frozen, not
+// hidden) - the link goes straight to it, unlike notifyMemberRemoved's "/"
+// (a removed member genuinely can't see that Project any more).
+export async function notifyProjectCancelled(
+  tx: Prisma.TransactionClient,
+  actor: Actor,
+  projectId: string,
+  projectCode: string,
+) {
+  const recipients = await allProjectMemberIds(tx, projectId);
+  await notify(tx, recipients, actor.id, "PROJECT_CANCELLED", `Project ${projectCode} was cancelled.`, `/projects/${projectId}`);
+}
+
+// Engineering always - their review on it just ended. Management too, but
+// only if the latest version had already reached them (Engineering-
+// confirmed) - otherwise they never had a stake in this one yet.
+export async function notifyTechPackCancelled(
+  tx: Prisma.TransactionClient,
+  actor: Actor,
+  techPackId: string,
+  techPackCode: string,
+  projectId: string,
+  latestVersionConfirmed: boolean,
+) {
+  const engineering = await projectMemberIdsByRole(tx, projectId, "ENGINEERING");
+  const management = latestVersionConfirmed ? await activeIdsByRole(tx, "MANAGEMENT") : [];
+  await notify(
+    tx,
+    [...engineering, ...management],
+    actor.id,
+    "TECH_PACK_CANCELLED",
+    `${techPackCode} was cancelled.`,
+    `/tech-packs/${techPackId}`,
   );
 }
 

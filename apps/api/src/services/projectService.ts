@@ -1,6 +1,8 @@
-import type { Prisma, UserRole } from "@prisma/client";
+import { Prisma, type UserRole } from "@prisma/client";
 import * as projectMemberRepository from "../repositories/projectMemberRepository";
 import * as projectRepository from "../repositories/projectRepository";
+import * as techPackRepository from "../repositories/techPackRepository";
+import * as protoRequestRepository from "../repositories/protoRequestRepository";
 import * as protoWorkRepository from "../repositories/protoWorkRepository";
 import * as userRepository from "../repositories/userRepository";
 import { prisma } from "../repositories/prismaClient";
@@ -67,7 +69,15 @@ export async function createProject(actor: Actor, input: CreateProjectInput) {
 
 export async function listProjects(actor: Actor) {
   const projectIds = await visibility.visibleProjectIds(actor);
-  return projectRepository.findMany(projectIds === null ? {} : { id: { in: projectIds } });
+  const projects = await projectRepository.findMany(projectIds === null ? {} : { id: { in: projectIds } });
+  // ADR 0018 (D1): `canDelete` is true only if zero TechPack rows exist for
+  // this Project, ever.
+  return Promise.all(
+    projects.map(async (project) => ({
+      ...project,
+      canDelete: !(await techPackRepository.existsForProject(project.id)),
+    })),
+  );
 }
 
 export async function getProject(actor: Actor, id: string) {
@@ -76,7 +86,7 @@ export async function getProject(actor: Actor, id: string) {
   if (!project) {
     throw new NotFoundError(`Project ${id} not found`);
   }
-  return project;
+  return { ...project, canDelete: !(await techPackRepository.existsForProject(id)) };
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +139,7 @@ function isMembershipEligibleRole(role: UserRole): boolean {
 
 export async function addMember(actor: Actor, projectId: string, targetUserId: string) {
   await visibility.assertProjectVisible(actor, projectId);
+  await visibility.assertProjectActive(projectId);
 
   const target = await userRepository.findSafeById(targetUserId);
   if (!target) {
@@ -192,6 +203,7 @@ async function assertNotLastPmo(tx: Prisma.TransactionClient, projectId: string,
 
 export async function removeMember(actor: Actor, projectId: string, targetUserId: string) {
   await visibility.assertProjectVisible(actor, projectId);
+  await visibility.assertProjectActive(projectId);
 
   if (!(await visibility.isProjectMember(projectId, targetUserId))) {
     throw new NotFoundError(`${targetUserId} is not a member of this Project`);
@@ -235,4 +247,78 @@ export async function listMembershipCandidates(actor: Actor, projectId: string) 
   const currentMembers = await projectMemberRepository.findByProject(projectId);
   const currentMemberIds = currentMembers.map((m) => m.userId);
   return userRepository.findMembershipCandidates([...visibility.SEE_ALL_ROLES], currentMemberIds);
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0018 (D1): delete vs. cancel/void.
+// ---------------------------------------------------------------------------
+
+export interface CancelProjectInput {
+  reason: string;
+}
+
+// Generalizes TechPack's void shape to Project. Blocked while any unconfirmed
+// Proto Request or uncompleted Proto Work exists - a Tech Pack still being
+// designed/reviewed is purely internal and can be abandoned freely, but a
+// confirmed manufacturer order or active Proto Work is an external
+// commitment that has to be properly closed out first, not vanished out
+// from under whoever's relying on it. No cascade: a still-open TechPack
+// review is simply left exactly as it is, frozen, not auto-voided.
+export async function cancelProject(actor: Actor, projectId: string, input: CancelProjectInput) {
+  await visibility.assertProjectVisible(actor, projectId);
+  await visibility.assertProjectActive(projectId);
+
+  const reason = input.reason.trim();
+  if (reason === "") {
+    throw new ValidationError("reason is required");
+  }
+
+  const [unconfirmed, uncompleted] = await Promise.all([
+    protoRequestRepository.findManyUnconfirmedByProject(projectId),
+    protoWorkRepository.findManyUncompletedByProject(projectId),
+  ]);
+  if (unconfirmed.length > 0 || uncompleted.length > 0) {
+    const parts: string[] = [];
+    if (unconfirmed.length > 0) {
+      parts.push(`unconfirmed Proto Request(s) (${unconfirmed.map((p) => p.code).join(", ")})`);
+    }
+    if (uncompleted.length > 0) {
+      parts.push(`uncompleted Proto Work (${uncompleted.map((p) => p.code).join(", ")})`);
+    }
+    throw new ConflictError(`Cannot cancel this Project - it still has ${parts.join(" and ")}`);
+  }
+
+  // ADR 0014: the update and its notification happen in the same
+  // transaction, same as every other event in this codebase.
+  const project = await prisma.$transaction(async (tx) => {
+    const cancelled = await projectRepository.cancel(projectId, { cancelledById: actor.id, cancelReason: reason }, tx);
+    await notificationService.notifyProjectCancelled(tx, actor, projectId, cancelled.code);
+    return cancelled;
+  });
+
+  return { ...project, canDelete: !(await techPackRepository.existsForProject(projectId)) };
+}
+
+// Hard delete, allowed only if zero TechPack rows exist for this Project,
+// ever - clears the creator's own membership bookkeeping (ADR 0013 always
+// adds it) in the same transaction. The schema's own onDelete: Restrict
+// stays as a backstop only - see the ADR.
+export async function deleteProject(actor: Actor, projectId: string): Promise<void> {
+  await visibility.assertProjectVisible(actor, projectId);
+
+  if (await techPackRepository.existsForProject(projectId)) {
+    throw new ConflictError("This Project has history and cannot be deleted - cancel it instead");
+  }
+
+  try {
+    await prisma.$transaction((tx) => projectRepository.removeWithMembership(projectId, tx));
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {
+      throw new NotFoundError(`Project ${projectId} not found`);
+    }
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2003") {
+      throw new ConflictError("This Project has history and cannot be deleted - cancel it instead");
+    }
+    throw err;
+  }
 }

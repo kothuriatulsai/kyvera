@@ -46,6 +46,13 @@ export const reactivateUser = asyncHandler(async (req: Request, res: Response) =
   res.json(user);
 });
 
+// ADR 0018 (D1, N4).
+export const deleteUser = asyncHandler(async (req: Request, res: Response) => {
+  const actor = requireActor(req);
+  await userManagementService.deleteUser(actor.id, req.params.id);
+  res.status(204).send();
+});
+
 export const resetPassword = asyncHandler(async (req: Request, res: Response) => {
   const { user, temporaryPassword } = await userManagementService.resetPassword(req.params.id);
   res.json({ user, temporaryPassword });

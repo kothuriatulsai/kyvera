@@ -132,3 +132,13 @@ export function findManyAssignedTo(merchandiserId: string, projectIds: string[] 
     select: merchandiserTaskSelect,
   });
 }
+
+// ADR 0018 (D1): Project cancel's own guard - active work is someone's job
+// to actually do, and has to be finished (or at least reassigned off this
+// Project, if that ever becomes a thing) before the Project itself ends.
+export function findManyUncompletedByProject(projectId: string, db: Db = prisma) {
+  return db.protoWork.findMany({
+    where: { projectId, status: { not: "COMPLETED" } },
+    select: { id: true, code: true },
+  });
+}
