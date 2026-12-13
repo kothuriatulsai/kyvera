@@ -91,7 +91,7 @@ It gets its own rule, below the table.
 
 | Entity | `canDelete` when (bookkeeping removed with it / real history that blocks) | Who | Else | SOP status |
 |---|---|---|---|---|
-| **Project** | zero `TechPack` rows exist, ever (even voided ones count as history). Bookkeeping cleared in the same transaction: `ProjectMember`, `ProjectMemberHistory`. (`ProtoRequest`/`ProtoWork` are unreachable without a `TechPack` existing first, so they need no separate check.) | PMO (project member) or ADMIN | **Cancel** (new, see below) | Extension |
+| **Project** | zero `TechPack` rows exist, ever (even voided ones count as history). Bookkeeping cleared in the same transaction: `ProjectMember`, `ProjectMemberHistory`. (`ProtoRequest`/`ProtoWork` are unreachable without a `TechPack` existing first, so they need no separate check.) | PMO (project member) or ADMIN | **Cancel** (new, see below), **Reopen** once cancelled (ADMIN only, new, see below) | Extension |
 | **TechPack** | zero `TechPackVersion` rows (nothing uploaded yet). No bookkeeping to clear — a zero-version TechPack has no other child rows. | any PRODUCT_DESIGNER project member, or ADMIN (same gate as creating one) | Void — existing field; new standalone **cancel** trigger (see below) | Extension (hard-delete and standalone cancel are new); void-*on-reject* itself is existing SOP §13 behavior |
 | **TechPackVersion** | it's the *latest* version of its TechPack, and `TechPackRemark`/`TechPackConfirmation`/`TechPackApproval`/`ProtoRequest` are all empty for it. Bookkeeping cleared with it: its `Attachment` row(s), storage file(s) removed in the same operation. | the PRODUCT_DESIGNER project member who could've uploaded it, or ADMIN | stays forever once anything downstream exists | Extension |
 | **TechPackRemark** | *not a hard delete* — see its own rule below | author only, within the edit window | stays forever outside the window | Extension |
@@ -196,6 +196,47 @@ shape (per the issue's own instruction) rather than inventing a new pattern:
   `ProtoRequest` or `ProtoWork` *without* cancelling the whole Project. See
   Alternatives — nothing today needs that narrower action, and the guard
   above means a Project can't be cancelled out from under one anyway.
+
+### New: Project reopen (revised 2026-12-14)
+
+A cancellation isn't always final — the product might get revived, or the
+cancel itself might turn out to be a mistake. New `POST /projects/:id/reopen`
+(reason required, via `ConfirmDialog`):
+
+- `Project.status` → `ACTIVE`; `cancelReason`/`cancelledById`/`cancelledAt`
+  are cleared back to `null` — those three columns mean "why/when/who
+  cancelled the *currently* cancelled state", same as `TechPack`'s own void
+  fields only meaning something while `voidedAt` is set, so once the
+  Project isn't cancelled any more they go back to meaning nothing.
+- **The cancellation itself is never lost**, even though the columns above
+  are cleared: a new append-only `ProjectStatusHistory` table (one row per
+  cancel *and* per reopen, `action: CANCELLED | REOPENED`, `reason`, `by`,
+  `at`) gets a row from `cancelProject` and from this action both — the
+  same "current-state columns + paired history table" shape this project
+  has used since `ProjectMember`/`ProjectMemberHistory` (ADR 0013), applied
+  here because a Project can be cancelled and reopened more than once, and
+  each cycle's own reason has to survive the next one overwriting the
+  current-state columns. **Extension** — the SOP has nothing to say about
+  this either.
+- **Who**: ADMIN only — narrower than cancel's own PMO-or-ADMIN gate,
+  deliberately: undoing a cancellation is a correction/override, not a
+  routine planning action, and this codebase already reserves that kind of
+  authority to ADMIN alone elsewhere (e.g. the `ADD_PMO` safety net, ADR
+  0017). A PMO who wants a Project back has to ask an admin, the same way
+  they'd ask for any other administrative override.
+- **Guard**: 409 unless `status === CANCELLED` — nothing to reopen from
+  `ACTIVE` or `COMPLETED`. No other precondition: cancelling already
+  required a clean state (no unconfirmed Proto Request, no uncompleted
+  Proto Work) and nothing could have changed while frozen, so reopening is
+  always safe once the status check passes.
+- Unfreezes everything `assertProjectActive` was blocking — no special
+  casing needed there, since that check already reads `status` live on
+  every call; it simply stops throwing the moment `status` flips back.
+  Same reasoning covers Phase 4's task/Work-Queue exclusion once it lands:
+  the Project reappears automatically, because that filter is live too.
+- New `NotificationType.PROJECT_REOPENED`, same recipients as
+  `PROJECT_CANCELLED` (every current member, actor excluded, ADMIN never a
+  recipient).
 
 ### New: standalone TechPack cancellation
 
@@ -305,20 +346,26 @@ of whether Engineering/Management ever weighed in.
 
 - `schema.prisma`: `Project` gains 4 columns + `CANCELLED` status;
   `TechPackRemark` gains `deletedAt`/`deletedById`; `ManufacturerMaster`
-  gains `nameKey`/`contactEmailKey` + 2 unique indexes. Three migrations
-  (the manufacturer one includes the duplicate-check-and-fail-loudly step).
+  gains `nameKey`/`contactEmailKey` + 2 unique indexes; new
+  `ProjectStatusHistory` model + `ProjectStatusHistoryAction` enum (the
+  reopen feature's own append-only log). Four migrations (the manufacturer
+  one includes the duplicate-check-and-fail-loudly step).
 - `packages/shared-types`: `ProjectStatus` gains `CANCELLED`; `Project`
   gains `cancelReason`/`cancelledById`/`cancelledBy`/`cancelledAt`/
   `canDelete`; `TechPack`/`TechPackVersion`/`ManufacturerMaster`/
   `UserSummary` each gain `canDelete`; `TechPackRemark` gains
   `deletedAt`/`deletedById`/`deletedBy`; `NotificationType` gains
-  `PROJECT_CANCELLED`; `TASK_TYPES` gains `REASSIGN_MANUFACTURER`.
+  `PROJECT_CANCELLED`/`PROJECT_REOPENED`; `TASK_TYPES` gains
+  `REASSIGN_MANUFACTURER`; new `ReopenProjectRequest`.
 - `apps/api/src/services/visibility.ts`: new `assertProjectActive`, called
   alongside `assertProjectVisible` by every Project-scoped write.
 - `apps/api/src/services/projectService.ts`: `cancelProject` (with the
-  open-ProtoRequest/ProtoWork guard), new hard `deleteProject`
-  (clears `ProjectMember`/`ProjectMemberHistory` bookkeeping in the same
-  transaction), a `canDelete` computation for list/detail responses.
+  open-ProtoRequest/ProtoWork guard, now also writing a
+  `ProjectStatusHistory` row), new `reopenProject` (ADMIN only, clears the
+  current cancel columns, writes its own `ProjectStatusHistory` row), new
+  hard `deleteProject` (clears `ProjectMember`/`ProjectMemberHistory`
+  bookkeeping in the same transaction), a `canDelete` computation for
+  list/detail responses.
 - `apps/api/src/services/techPackService.ts`: `cancelTechPack` (new,
   standalone), new hard `deleteTechPack`, new hard `deleteTechPackVersion`
   (clears its `Attachment` row(s) and storage file(s) first).
@@ -336,19 +383,29 @@ of whether Engineering/Management ever weighed in.
   `project.status === CANCELLED` — the first code anywhere to check
   `Project.status` at all.
 - `apps/api/src/services/notificationService.ts`: new
-  `notifyProjectCancelled`.
+  `notifyProjectCancelled`/`notifyProjectReopened`.
 - New routes: `DELETE /projects/:id`, `POST /projects/:id/cancel`,
-  `DELETE /tech-packs/:id`, `POST /tech-packs/:id/cancel`,
-  `DELETE /tech-packs/:id/versions/:versionNumber`,
+  `POST /projects/:id/reopen`, `DELETE /tech-packs/:id`,
+  `POST /tech-packs/:id/cancel`, `DELETE /tech-packs/:id/versions/:versionNumber`,
   `DELETE /tech-packs/:id/versions/:versionNumber/remarks/:remarkId`,
   `DELETE /manufacturers/:id`, `DELETE /users/:id`.
 - `apps/web`: `ConfirmDialog` wired onto `UserRow`/`ManufacturerRow`
-  deactivate buttons; Delete-or-Cancel/Deactivate buttons added to
+  deactivate buttons; Delete-or-Cancel/Deactivate/Reopen buttons added to
   `ProjectDetailPage`, `TechPackDetailPage`, the version list, remark list,
   `UsersPage`, `ManufacturersPage`, each driven by the API's own
   `canDelete` flag (never a Delete button offered speculatively) and each
-  behind its own `sopPermissions.ts` predicate and `ConfirmDialog`.
+  behind its own `sopPermissions.ts` predicate and `ConfirmDialog`. Reopen
+  shown to ADMIN only.
 - A new one-off script for N5, run once, not part of CI.
+- **Interim fix, ahead of full N5** (found 2026-12-14 while reviewing
+  Phase 2): `createManufacturer` had no handling at all for a `nameKey`/
+  `contactEmailKey` collision — the unique index this ADR's Phase 1 added
+  would 500 a duplicate create via a raw, uncaught `P2002`, not 409 it.
+  Phase 3 (below) fixes this immediately, ahead of N5's own friendly,
+  existing-manufacturer-naming version of the same 409 - a bare "already
+  exists" is still correct, just less helpful than N5's final version will
+  be, and shipping *no* fix until N5 lands would leave a real 500 in
+  production in the meantime.
 
 ## Alternatives considered
 

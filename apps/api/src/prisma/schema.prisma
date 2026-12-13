@@ -64,6 +64,7 @@ model User {
 
   projectsCreated          Project[]              @relation("ProjectCreator")
   projectsCancelled        Project[]              @relation("ProjectCanceller")
+  projectStatusChanges     ProjectStatusHistory[]  @relation("ProjectStatusHistoryActor")
   techPacksCreated         TechPack[]             @relation("TechPackCreator")
   techPacksVoided          TechPack[]             @relation("TechPackVoider")
   techPackVersionsUploaded TechPackVersion[]      @relation("TechPackVersionUploader")
@@ -186,6 +187,7 @@ model Project {
   protoWork     ProtoWork[]
   members       ProjectMember[]
   memberHistory ProjectMemberHistory[]
+  statusHistory ProjectStatusHistory[]
 
   @@map("projects")
 }
@@ -195,6 +197,34 @@ enum ProjectMemberAction {
   REMOVED
 
   @@map("project_member_action")
+}
+
+enum ProjectStatusHistoryAction {
+  CANCELLED
+  REOPENED
+
+  @@map("project_status_history_action")
+}
+
+// ADR 0018 (D1): paired with Project's own cancelReason/cancelledById/
+// cancelledAt as the append-only log - those columns mean "why/when/who
+// cancelled the *currently* cancelled state" and get cleared on reopen, but
+// a Project can be cancelled and reopened more than once, and each cycle's
+// reason has to survive the next one overwriting the current-state columns.
+// Same "current-state columns + paired history table" shape as
+// ProjectMember/ProjectMemberHistory (ADR 0013).
+model ProjectStatusHistory {
+  id        String                     @id @default(uuid()) @db.Uuid
+  projectId String                     @map("project_id") @db.Uuid
+  project   Project                    @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  action    ProjectStatusHistoryAction
+  reason    String
+  byId      String                     @map("by") @db.Uuid
+  by        User                       @relation("ProjectStatusHistoryActor", fields: [byId], references: [id], onDelete: Restrict)
+  at        DateTime                   @default(now())
+
+  @@index([projectId])
+  @@map("project_status_history")
 }
 
 // Layer A of ADR 0013's visibility model: who may see a Project at all (and,
@@ -593,6 +623,7 @@ enum NotificationType {
 
   // ADR 0018 (D1).
   PROJECT_CANCELLED
+  PROJECT_REOPENED
   TECH_PACK_CANCELLED
 
   @@map("notification_type")

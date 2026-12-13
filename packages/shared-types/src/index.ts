@@ -139,6 +139,14 @@ export interface CancelProjectRequest {
   reason: string;
 }
 
+/** Body of `POST /projects/:id/reopen`. ADMIN only (narrower than cancel's
+ * own PMO-or-ADMIN gate - undoing a cancellation is a correction, not a
+ * routine planning action); 409s unless `status === 'CANCELLED'` (ADR
+ * 0018, D1). */
+export interface ReopenProjectRequest {
+  reason: string;
+}
+
 /** Body of `POST /projects`. PMO or ADMIN only. */
 export interface CreateProjectRequest {
   name: string;
@@ -722,6 +730,7 @@ export const NOTIFICATION_TYPES = [
   "PROTO_WORK_COMPLETED",
   // ADR 0018 (D1).
   "PROJECT_CANCELLED",
+  "PROJECT_REOPENED",
   "TECH_PACK_CANCELLED",
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
