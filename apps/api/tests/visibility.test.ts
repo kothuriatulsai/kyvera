@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import type { UserRole } from "@prisma/client";
 import { createApp } from "../src/app";
@@ -340,7 +341,11 @@ describe("GET /attachments/:id/download - a Proto Request's PO (ADR 0015)", () =
     });
     const protoRequestId = decided.body.protoRequest.id as string;
 
-    const manufacturer = await fixture.agents.PMO.post("/manufacturers").send({ name: "Acme Fabrication" });
+    // ADR 0018 (N5, #37): names are unique now - a fresh one per call, since
+    // this helper runs once per test.
+    const manufacturer = await fixture.agents.PMO.post("/manufacturers").send({
+      name: `Acme Fabrication ${randomUUID()}`,
+    });
     createdManufacturerIds.push(manufacturer.body.id);
     await fixture.agents.PMO.post(`/proto-requests/${protoRequestId}/manufacturer`).send({
       manufacturerId: manufacturer.body.id,

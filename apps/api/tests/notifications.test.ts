@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { prisma } from "../src/repositories/prismaClient";
@@ -250,7 +251,8 @@ describe("notifications (ADR 0014)", () => {
         .send({ decision: "APPROVED" });
       expect(decided.status).toBe(201);
 
-      const manufacturer = await pmo.post("/manufacturers").send({ name: "Acme Fabrication" });
+      // ADR 0018 (N5, #37): names are unique now - a fresh one per call.
+      const manufacturer = await pmo.post("/manufacturers").send({ name: `Acme Fabrication ${randomUUID()}` });
       createdManufacturerIds.push(manufacturer.body.id);
 
       return {
