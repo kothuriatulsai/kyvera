@@ -30,6 +30,11 @@ export interface UserSummary {
    * force this user to the change-password screen. */
   mustChangePassword: boolean;
   createdAt: string;
+  /** ADR 0018 (N4, D1): true only if this user has zero rows across every
+   * history-bearing relation - almost never true past day one. Drives
+   * whether `UsersPage` offers Delete or just Deactivate, so the admin never
+   * clicks Delete only to be told no. */
+  canDelete: boolean;
 }
 
 /**
@@ -97,7 +102,10 @@ export interface LoginResponse {
 export const PROJECT_PHASES = ["PROTO", "BULK"] as const;
 export type ProjectPhase = (typeof PROJECT_PHASES)[number];
 
-export const PROJECT_STATUSES = ["ACTIVE", "COMPLETED"] as const;
+/** ADR 0018 (D1): `CANCELLED` is an extension the SOP never mentions -
+ * generalizes TechPack's own void shape, set by PMO/ADMIN via a new cancel
+ * action, never cascaded to child rows. */
+export const PROJECT_STATUSES = ["ACTIVE", "COMPLETED", "CANCELLED"] as const;
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
 
 /** Shape of `GET /projects`, `GET /projects/:id`, and the response of `POST /projects`. */
@@ -114,6 +122,21 @@ export interface Project {
   createdById: string;
   createdBy: UserSummary;
   createdAt: string;
+  /** ADR 0018 (D1). All four null unless `status === 'CANCELLED'`. */
+  cancelReason: string | null;
+  cancelledById: string | null;
+  cancelledBy: UserSummary | null;
+  cancelledAt: string | null;
+  /** ADR 0018 (D1): true only if zero `TechPack` rows exist for this
+   * Project, ever. Drives whether the detail page offers Delete or Cancel. */
+  canDelete: boolean;
+}
+
+/** Body of `POST /projects/:id/cancel`. PMO (project member) or ADMIN;
+ * 409s if already COMPLETED/CANCELLED, or if any ProtoRequest is unconfirmed
+ * or any ProtoWork is uncompleted (ADR 0018, D1) - naming each by code. */
+export interface CancelProjectRequest {
+  reason: string;
 }
 
 /** Body of `POST /projects`. PMO or ADMIN only. */
@@ -174,7 +197,11 @@ export interface Attachment {
   techPackVersionId: string | null;
 }
 
-/** One entry in a TechPackVersion's review thread (Stage 3, Engineering half). */
+/** One entry in a TechPackVersion's review thread (Stage 3, Engineering half).
+ * ADR 0018 (D1): `deletedAt` set means `body` has already been replaced
+ * server-side with a deletion notice - soft-delete, the row/author/timestamp
+ * always stay (nothing references a remark, so there's no FK to police it;
+ * an outright gap would be the wrong shape for part of §13's review record). */
 export interface TechPackRemark {
   id: string;
   techPackVersionId: string;
@@ -182,6 +209,14 @@ export interface TechPackRemark {
   author: UserSummary;
   body: string;
   createdAt: string;
+  deletedAt: string | null;
+  deletedById: string | null;
+  deletedBy: UserSummary | null;
+  /** True only for the author, within 15 minutes of posting, and only if
+   * nothing has happened on the version since (no later remark,
+   * confirmation, or new version) - no ADMIN exemption (ADR 0009's
+   * reasoning extended: no special power to rewrite review history). */
+  canDelete: boolean;
 }
 
 /** Body of `POST /tech-packs/:id/versions/:versionNumber/remarks`. ENGINEERING,
@@ -234,6 +269,9 @@ export interface TechPackVersion {
   remarks: TechPackRemark[];
   confirmation: TechPackConfirmation | null;
   approval: TechPackApproval | null;
+  /** ADR 0018 (D1): true only if this is the latest version of its TechPack
+   * and has no remark/confirmation/approval/ProtoRequest yet. */
+  canDelete: boolean;
 }
 
 /** Shape of `GET /tech-packs/:id/versions` is nested here, newest first (there
@@ -268,6 +306,18 @@ export interface TechPackDetail {
    * decide on a version that `decideTechPackVersion` would refuse anyway
    * (409 - no longer the latest). */
   hasPendingNewerVersion?: boolean;
+  /** ADR 0018 (D1): true only if this TechPack has zero `TechPackVersion`
+   * rows (a placeholder created by mistake). Independent of `voidedAt` -
+   * voiding/cancelling is the alternative once this is false. */
+  canDelete: boolean;
+}
+
+/** Body of `POST /tech-packs/:id/cancel`. PMO (project member) or ADMIN;
+ * 409s if already voided, or if the latest version is already approved
+ * (ADR 0018, D1). Writes the same voidedAt/voidedById/voidReason fields the
+ * reject flow uses, but creates no successor TechPack. */
+export interface CancelTechPackRequest {
+  reason: string;
 }
 
 /** Response of `POST /tech-packs/:id/versions/:versionNumber/decision`. On
@@ -372,6 +422,9 @@ export interface ManufacturerMaster {
   isActive: boolean;
   createdById: string;
   createdAt: string;
+  /** ADR 0018 (N6, D1): true only if zero `ProtoRequest` rows ever
+   * reference this Manufacturer. */
+  canDelete: boolean;
 }
 
 /** Body of `POST /manufacturers` and `PATCH /manufacturers/:id` (all fields
@@ -602,6 +655,12 @@ export const TASK_TYPES = [
   // all (a migration leftover, or a gap before N8's deactivate/role-change
   // guard lands). Not the primary mechanism - see the ADR.
   "ADD_PMO",
+  // ADR 0018 (N6, #38): PMO's task when a Manufacturer assigned to one of
+  // their Projects' unconfirmed Proto Requests gets deactivated - reassignment
+  // pre-confirm is already allowed (canAssignManufacturer). Not raised for a
+  // confirmed Proto Request/active Proto Work - the PO's already issued and
+  // work continues unchanged, just with an "inactive" badge.
+  "REASSIGN_MANUFACTURER",
 ] as const;
 export type TaskType = (typeof TASK_TYPES)[number];
 
@@ -651,6 +710,8 @@ export const NOTIFICATION_TYPES = [
   "PROTO_WORK_QUEUED",
   "PROTO_WORK_ASSIGNED",
   "PROTO_WORK_COMPLETED",
+  // ADR 0018 (D1).
+  "PROJECT_CANCELLED",
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 

@@ -27,8 +27,13 @@ function normalizeInput<T extends CreateManufacturerInput | UpdateManufacturerIn
 
 export async function createManufacturer(createdById: string, input: CreateManufacturerInput) {
   normalizeInput(input);
+  // ADR 0018 (N5, #37): placeholder key-maintenance only, to satisfy the new
+  // required column - the real normalization (shared with updateManufacturer),
+  // the friendly 409 on a collision, and contactEmailKey maintenance land in
+  // this PR's N5 phase, not here.
   return manufacturerRepository.create({
     name: input.name.trim(),
+    nameKey: input.name.trim().toLowerCase(),
     contactName: input.contactName,
     contactEmail: input.contactEmail,
     contactPhone: input.contactPhone,
