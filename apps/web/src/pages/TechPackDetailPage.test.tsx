@@ -30,6 +30,7 @@ function version(overrides: Partial<TechPackVersion> = {}): TechPackVersion {
     remarks: [],
     confirmation: null,
     approval: null,
+    canDelete: false,
     ...overrides,
   }
 }
@@ -48,10 +49,12 @@ function techPack(overrides: Partial<TechPackDetail> = {}): TechPackDetail {
     voidedById: null,
     voidedBy: null,
     voidReason: null,
+    voidedVia: null,
     supersedesId: null,
     supersedes: null,
     supersededBy: null,
     versions: [version()],
+    canDelete: false,
     ...overrides,
   }
 }
@@ -181,6 +184,10 @@ describe('remarks', () => {
           author: engineeringUser,
           body: 'Please check the BOM',
           createdAt: '2026-09-03T00:00:00.000Z',
+          deletedAt: null,
+          deletedById: null,
+          deletedBy: null,
+          canDelete: false,
         },
       ],
     })
@@ -208,7 +215,18 @@ describe('remarks', () => {
     const api = stubTechPack(techPack(), [
       route('POST', '/tech-packs/tp1/versions/1/remarks', {
         status: 201,
-        body: { id: 'r1', techPackVersionId: 'v1', authorId: 'u', author: engineeringUser, body: 'ok', createdAt: '2026-09-03T00:00:00.000Z' },
+        body: {
+          id: 'r1',
+          techPackVersionId: 'v1',
+          authorId: 'u',
+          author: engineeringUser,
+          body: 'ok',
+          createdAt: '2026-09-03T00:00:00.000Z',
+          deletedAt: null,
+          deletedById: null,
+          deletedBy: null,
+          canDelete: false,
+        },
       }),
     ])
     renderApp(TECH_PACK, { session: engineeringSession })

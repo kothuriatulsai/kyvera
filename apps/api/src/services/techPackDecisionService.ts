@@ -31,7 +31,8 @@ export async function decideTechPackVersion(
   // the same check regardless of whether a given role happens to need it,
   // so a future role gaining decide-rights without being see-all is covered
   // automatically rather than by remembering to add this later.
-  await visibility.assertTechPackVisibleById(actor, techPackId);
+  const projectId = await visibility.assertTechPackVisibleById(actor, techPackId);
+  await visibility.assertProjectActive(projectId);
   const decidedById = actor.id;
 
   if (input.decision === "REJECTED" && (input.notes === undefined || input.notes.trim() === "")) {
@@ -106,7 +107,7 @@ export async function decideTechPackVersion(
 
       await techPackRepository.voidTechPack(
         techPackId,
-        { voidedById: decidedById, voidReason: input.notes! },
+        { voidedById: decidedById, voidReason: input.notes!, voidedVia: "REJECTED" },
         tx,
       );
 

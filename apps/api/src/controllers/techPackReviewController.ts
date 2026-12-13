@@ -33,3 +33,14 @@ export const confirmVersion = asyncHandler(async (req: Request, res: Response) =
   );
   res.status(201).json(confirmation);
 });
+
+// ADR 0018 (D1).
+export const deleteRemark = asyncHandler(async (req: Request, res: Response) => {
+  const remark = await techPackReviewService.deleteTechPackRemark(
+    requireActor(req),
+    req.params.id,
+    versionNumberFrom(req),
+    req.params.remarkId,
+  );
+  res.json(remark);
+});

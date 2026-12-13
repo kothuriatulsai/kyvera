@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import type { UserRole } from "@prisma/client";
 import { createApp } from "../src/app";
@@ -16,8 +17,16 @@ afterAll(async () => {
 
 type Agent = Awaited<ReturnType<typeof createTestUser>>["agent"];
 
+// ADR 0018 (N5, #37): names are unique now, so each call needs its own -
+// "Acme Fabrication" was fine as a shared literal before that constraint
+// existed, same reasoning `createTestUser`'s own randomUUID()-suffixed
+// email already uses.
+function uniqueManufacturerName() {
+  return `Acme Fabrication ${randomUUID()}`;
+}
+
 async function createManufacturer(agent: Agent, body: Record<string, unknown> = {}) {
-  const res = await agent.post("/manufacturers").send({ name: "Acme Fabrication", ...body });
+  const res = await agent.post("/manufacturers").send({ name: uniqueManufacturerName(), ...body });
   if (res.status === 201) createdManufacturerIds.push(res.body.id);
   return res;
 }
@@ -50,7 +59,7 @@ describe("Manufacturer master (ADR 0015)", () => {
     const updated = await agent.patch(`/manufacturers/${id}`).send({ contactPhone: "+1-555-0100" });
     expect(updated.status).toBe(200);
     expect(updated.body.contactPhone).toBe("+1-555-0100");
-    expect(updated.body.name).toBe("Acme Fabrication");
+    expect(updated.body.name).toBe(created.body.name);
 
     const deactivated = await agent.post(`/manufacturers/${id}/deactivate`);
     expect(deactivated.status).toBe(200);

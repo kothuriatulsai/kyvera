@@ -42,3 +42,17 @@ export const removeMember = asyncHandler(async (req: Request, res: Response) => 
   await projectService.removeMember(requireActor(req), req.params.id, req.params.userId);
   res.status(204).send();
 });
+
+// ADR 0018 (D1).
+export const cancelProject = asyncHandler(async (req: Request, res: Response) => {
+  const body = req.body as Record<string, unknown>;
+  const project = await projectService.cancelProject(requireActor(req), req.params.id, {
+    reason: requireString(body, "reason"),
+  });
+  res.json(project);
+});
+
+export const deleteProject = asyncHandler(async (req: Request, res: Response) => {
+  await projectService.deleteProject(requireActor(req), req.params.id);
+  res.status(204).send();
+});

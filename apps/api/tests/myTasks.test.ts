@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import type { UserRole } from "@prisma/client";
 import { createApp } from "../src/app";
@@ -394,7 +395,8 @@ describe("GET /me/tasks - Slice B (ADR 0015)", () => {
   }
 
   async function assignManufacturer(pmo: Agent, protoRequestId: string) {
-    const manufacturer = await pmo.post("/manufacturers").send({ name: "Acme Fabrication" });
+    // ADR 0018 (N5, #37): names are unique now - a fresh one per call.
+    const manufacturer = await pmo.post("/manufacturers").send({ name: `Acme Fabrication ${randomUUID()}` });
     createdManufacturerIds.push(manufacturer.body.id);
     const res = await pmo.post(`/proto-requests/${protoRequestId}/manufacturer`).send({
       manufacturerId: manufacturer.body.id,

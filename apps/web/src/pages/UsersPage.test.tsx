@@ -13,6 +13,7 @@ const ADMIN_USER: UserSummary = {
   isActive: true,
   mustChangePassword: false,
   createdAt: '2026-09-01T00:00:00.000Z',
+  canDelete: false,
 }
 
 const FINANCE_USER: UserSummary = {
@@ -23,6 +24,7 @@ const FINANCE_USER: UserSummary = {
   isActive: true,
   mustChangePassword: false,
   createdAt: '2026-09-02T00:00:00.000Z',
+  canDelete: true,
 }
 
 describe('GET /users', () => {
@@ -72,6 +74,7 @@ describe('New user form', () => {
             isActive: true,
             mustChangePassword: true,
             createdAt: '2026-10-07T00:00:00.000Z',
+            canDelete: true,
           }
           users = [...users, created]
           return { status: 201, body: { user: created, temporaryPassword: 'generated-xyz789' } }

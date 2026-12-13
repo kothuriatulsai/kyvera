@@ -17,6 +17,8 @@ userRoutes.patch("/:id/role", userController.changeRole);
 userRoutes.post("/:id/deactivate", userController.deactivateUser);
 userRoutes.post("/:id/reactivate", userController.reactivateUser);
 userRoutes.post("/:id/reset-password", userController.resetPassword);
+// ADR 0018 (D1, N4).
+userRoutes.delete("/:id", userController.deleteUser);
 
 // ADR 0013's "other direction" of Project membership - the Users page shows
 // each user's Projects the same way a Project's detail page shows its Team.

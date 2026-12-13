@@ -1,6 +1,7 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import * as techPackRepository from "../repositories/techPackRepository";
 import * as techPackVersionRepository from "../repositories/techPackVersionRepository";
+import * as techPackConfirmationRepository from "../repositories/techPackConfirmationRepository";
 import * as projectRepository from "../repositories/projectRepository";
 import { prisma } from "../repositories/prismaClient";
 import * as notificationService from "./notificationService";
@@ -117,6 +118,7 @@ export async function createTechPack(actor: Actor, input: CreateTechPackInput) {
   // exist" and "exists but I can't see it", and shouldn't have their upload
   // written to disk either way.
   await visibility.assertProjectVisible(actor, input.projectId);
+  await visibility.assertProjectActive(input.projectId);
   const createdById = actor.id;
 
   validateFiles(input.files);
@@ -187,7 +189,8 @@ export async function uploadTechPackVersion(
   techPackId: string,
   input: UploadTechPackVersionInput,
 ) {
-  await visibility.assertTechPackVisibleById(actor, techPackId);
+  const projectId = await visibility.assertTechPackVisibleById(actor, techPackId);
+  await visibility.assertProjectActive(projectId);
   const uploadedById = actor.id;
 
   validateFiles(input.files);
@@ -261,7 +264,10 @@ export async function listTechPacks(actor: Actor, projectId?: string) {
     return [];
   }
 
-  return techPackRepository.findMany(where);
+  const techPacks = await techPackRepository.findMany(where);
+  // ADR 0018 (D1): `canDelete` is true only when zero versions exist - the
+  // list include selects the count, not the raw `_count` wrapper.
+  return techPacks.map(({ _count, ...techPack }) => ({ ...techPack, canDelete: _count.versions === 0 }));
 }
 
 export async function getTechPack(actor: Actor, id: string) {
@@ -269,5 +275,157 @@ export async function getTechPack(actor: Actor, id: string) {
   if (!techPack) {
     throw new NotFoundError(`Tech Pack ${id} not found`);
   }
-  return visibility.visibleTechPackDetail(actor, techPack);
+  const shaped = await visibility.visibleTechPackDetail(actor, techPack);
+  const versions = await Promise.all(
+    shaped.versions.map(async (version) => ({
+      ...version,
+      canDelete: await techPackVersionRepository.isDeletable({
+        id: version.id,
+        techPackId: id,
+        versionNumber: version.versionNumber,
+      }),
+    })),
+  );
+  // ADR 0018 (D1): the TechPack's own `canDelete` is computed from the raw
+  // row, not the narrowed `versions` `visibleTechPackDetail` returns -
+  // Management's own shaped view only ever shows confirmed versions, which
+  // would wrongly read as "zero versions" for one that actually has an
+  // unconfirmed version too.
+  return { ...shaped, versions, canDelete: !(await techPackRepository.hasAnyVersion(id)) };
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0018 (D1): delete vs. cancel/void.
+// ---------------------------------------------------------------------------
+
+export interface CancelTechPackInput {
+  reason: string;
+}
+
+// Abandons a TechPack nobody has rejected - the Project's being redirected
+// and this design is no longer wanted, independent of whether Engineering/
+// Management ever weighed in. Unlike a rejection, this creates no successor
+// ("we're done trying", not "try again"), and is blocked once Management
+// has already decided (an approval exists) or a Proto Request already
+// exists off any version - by then it's too late, the same `hasApprovedVersion`-
+// style guard every other TechPack write already uses.
+export async function cancelTechPack(actor: Actor, techPackId: string, input: CancelTechPackInput) {
+  const projectId = await visibility.assertTechPackVisibleById(actor, techPackId);
+  await visibility.assertProjectActive(projectId);
+
+  const reason = input.reason.trim();
+  if (reason === "") {
+    throw new ValidationError("reason is required");
+  }
+
+  await prisma.$transaction(async (tx) => {
+    const techPack = await techPackRepository.lockById(techPackId, tx);
+    if (!techPack) {
+      throw new NotFoundError(`Tech Pack ${techPackId} not found`);
+    }
+    if (techPack.voidedAt) {
+      throw new ConflictError(`Tech Pack ${techPack.code} is already voided`);
+    }
+    if (await techPackVersionRepository.hasApprovalOrProtoRequest(techPackId, tx)) {
+      throw new ConflictError(
+        `Tech Pack ${techPack.code} already has a Management decision or a Proto Request and can no longer be cancelled`,
+      );
+    }
+
+    await techPackRepository.voidTechPack(
+      techPackId,
+      { voidedById: actor.id, voidReason: reason, voidedVia: "CANCELLED" },
+      tx,
+    );
+
+    const latest = await techPackVersionRepository.findLatestByTechPack(techPackId, tx);
+    const latestConfirmed = latest ? (await techPackConfirmationRepository.findByVersion(latest.id, tx)) !== null : false;
+
+    await notificationService.notifyTechPackCancelled(
+      tx,
+      actor,
+      techPackId,
+      techPack.code,
+      techPack.projectId,
+      latestConfirmed,
+    );
+  });
+
+  return getTechPack(actor, techPackId);
+}
+
+// ADR 0018 (D1): hard delete, allowed only if zero TechPackVersion rows
+// exist (a placeholder created by mistake, nothing uploaded yet). The
+// schema's own onDelete: Restrict stays as a backstop only - see the ADR.
+export async function deleteTechPack(actor: Actor, techPackId: string): Promise<void> {
+  const projectId = await visibility.assertTechPackVisibleById(actor, techPackId);
+  await visibility.assertProjectActive(projectId);
+
+  if (await techPackRepository.hasAnyVersion(techPackId)) {
+    throw new ConflictError("This Tech Pack has history and cannot be deleted - cancel it instead");
+  }
+
+  try {
+    await techPackRepository.remove(techPackId);
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {
+      throw new NotFoundError(`Tech Pack ${techPackId} not found`);
+    }
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2003") {
+      throw new ConflictError("This Tech Pack has history and cannot be deleted - cancel it instead");
+    }
+    throw err;
+  }
+}
+
+// ADR 0018 (D1): hard delete, allowed only for the latest version of its
+// TechPack with nothing downstream yet (`isDeletable`). DB rows are deleted
+// in a transaction first; the storage file(s) are only removed *after* that
+// transaction commits, and a storage failure there is logged as an orphaned
+// file, never surfaced as a request failure - the Attachment rows are
+// already gone by then, so there's no dangling DB reference to worry about,
+// only a stray file on disk.
+export async function deleteTechPackVersion(
+  actor: Actor,
+  techPackId: string,
+  versionNumber: number,
+): Promise<void> {
+  const projectId = await visibility.assertTechPackVisibleById(actor, techPackId);
+  await visibility.assertProjectActive(projectId);
+
+  const version = await techPackVersionRepository.findByTechPackAndNumber(techPackId, versionNumber);
+  if (!version) {
+    throw new NotFoundError(`Tech Pack ${techPackId} has no version ${versionNumber}`);
+  }
+  if (!(await techPackVersionRepository.isDeletable(version))) {
+    throw new ConflictError(`Version ${versionNumber} has history and cannot be deleted`);
+  }
+
+  let deletedAttachments: { storageKey: string }[];
+  try {
+    deletedAttachments = await prisma.$transaction((tx) =>
+      techPackVersionRepository.removeWithAttachments(version.id, tx),
+    );
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {
+      throw new NotFoundError(`Tech Pack ${techPackId} has no version ${versionNumber}`);
+    }
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2003") {
+      throw new ConflictError(`Version ${versionNumber} has history and cannot be deleted`);
+    }
+    throw err;
+  }
+
+  const results = await Promise.allSettled(
+    deletedAttachments.map((attachment) => attachmentStorage.delete(attachment.storageKey)),
+  );
+  results.forEach((result, i) => {
+    if (result.status === "rejected") {
+      console.error(
+        `ADR 0018: orphaned attachment file after deleting Tech Pack ${techPackId} version ${versionNumber} ` +
+          `(storageKey=${deletedAttachments[i].storageKey}):`,
+        result.reason,
+      );
+    }
+  });
 }

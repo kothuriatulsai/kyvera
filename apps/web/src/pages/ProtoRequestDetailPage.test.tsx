@@ -80,6 +80,7 @@ const ACTIVE_MANUFACTURER: ManufacturerMaster = {
   isActive: true,
   createdById: pmoUser.id,
   createdAt: '2026-09-01T00:00:00.000Z',
+  canDelete: false,
 }
 
 function poAttachment(overrides: Partial<Attachment> = {}): Attachment {

@@ -3,7 +3,7 @@ import * as projectMemberRepository from "../repositories/projectMemberRepositor
 import * as projectRepository from "../repositories/projectRepository";
 import * as protoRequestRepository from "../repositories/protoRequestRepository";
 import * as techPackRepository from "../repositories/techPackRepository";
-import { NotFoundError } from "./errors";
+import { ConflictError, NotFoundError } from "./errors";
 import type { Actor } from "./tokenService";
 
 /**
@@ -74,6 +74,22 @@ export async function assertTechPackVisibleById(actor: Actor, techPackId: string
   }
   await assertProjectVisible(actor, techPack.projectId);
   return techPack.projectId;
+}
+
+/**
+ * ADR 0018 (D1): a CANCELLED Project is frozen - every Project-scoped write
+ * calls this right after `assertProjectVisible`/`assertTechPackVisibleById`
+ * (reads are untouched, so a cancelled Project stays fully visible,
+ * read-only, to anyone who could already see it). Deliberately doesn't look
+ * at COMPLETED - that status exists in the schema but nothing sets or
+ * checks it yet, and its write-semantics are a future Slice's decision, not
+ * this ADR's.
+ */
+export async function assertProjectActive(projectId: string): Promise<void> {
+  const project = await projectRepository.findStatusById(projectId);
+  if (project?.status === "CANCELLED") {
+    throw new ConflictError(`Project ${projectId} is cancelled`);
+  }
 }
 
 /** The project-id scope for a list query. `null` means "no restriction" -

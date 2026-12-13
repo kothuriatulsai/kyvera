@@ -26,6 +26,7 @@ const SECOND_MERCHANDISER: UserSummary = {
   isActive: true,
   mustChangePassword: false,
   createdAt: '2026-09-01T00:00:00.000Z',
+  canDelete: false,
 }
 
 const MANUFACTURER: ManufacturerMaster = {
@@ -37,6 +38,7 @@ const MANUFACTURER: ManufacturerMaster = {
   isActive: true,
   createdById: pmoUser.id,
   createdAt: '2026-09-01T00:00:00.000Z',
+  canDelete: false,
 }
 
 function protoWork(overrides: Partial<ProtoWork> = {}): ProtoWork {

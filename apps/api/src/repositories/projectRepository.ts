@@ -35,6 +35,12 @@ export function findCodeAndName(id: string, db: Db = prisma) {
   return db.project.findUnique({ where: { id }, select: { code: true, name: true } });
 }
 
+// ADR 0018 (D1): `visibility.assertProjectActive`'s own narrow select -
+// just enough to decide whether a write may proceed, before anything else.
+export function findStatusById(id: string, db: Db = prisma) {
+  return db.project.findUnique({ where: { id }, select: { status: true } });
+}
+
 // ADR 0014: PMO's "Waiting for design" task - every Project (PMO is
 // see-all) that has never had a TechPack created on it at all.
 // ADR 0017: PMO's own tasks are project-scoped now, like every other
@@ -106,4 +112,34 @@ export function findManyWithoutActiveTechPack(projectIds: string[] | null, db: D
 export async function lockById(id: string, tx: Prisma.TransactionClient) {
   await tx.$queryRaw`SELECT id FROM projects WHERE id = ${id} FOR UPDATE`;
   return tx.project.findUnique({ where: { id } });
+}
+
+// ADR 0018 (D1): generalizes TechPack's void shape to Project - all four
+// set together, never partially.
+export function cancel(
+  id: string,
+  data: { cancelledById: string; cancelReason: string },
+  db: Db = prisma,
+) {
+  return db.project.update({
+    where: { id },
+    data: {
+      status: "CANCELLED",
+      cancelReason: data.cancelReason,
+      cancelledAt: new Date(),
+      cancelledBy: { connect: { id: data.cancelledById } },
+    },
+    include,
+  });
+}
+
+// ADR 0018 (D1): hard delete, allowed only once the service has confirmed
+// zero TechPack rows exist for this Project - clears the bookkeeping rows
+// that always exist otherwise (the creator's own membership, ADR 0013) in
+// the same transaction, since those aren't real history for this purpose.
+export function removeWithMembership(id: string, tx: Prisma.TransactionClient) {
+  return tx.projectMemberHistory
+    .deleteMany({ where: { projectId: id } })
+    .then(() => tx.projectMember.deleteMany({ where: { projectId: id } }))
+    .then(() => tx.project.delete({ where: { id } }));
 }

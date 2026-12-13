@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import type { UserRole } from "@prisma/client";
 import { createApp } from "../src/app";
@@ -60,7 +61,9 @@ async function setUpApprovedProtoRequest() {
   expect(decided.status).toBe(201);
   const protoRequestId = decided.body.protoRequest.id as string;
 
-  const manufacturer = await pmo.post("/manufacturers").send({ name: "Acme Fabrication" });
+  // ADR 0018 (N5, #37): names are unique now - a fresh one per call, since
+  // this helper runs once per test.
+  const manufacturer = await pmo.post("/manufacturers").send({ name: `Acme Fabrication ${randomUUID()}` });
   expect(manufacturer.status).toBe(201);
   createdManufacturerIds.push(manufacturer.body.id);
 

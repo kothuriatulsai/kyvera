@@ -44,3 +44,27 @@ export const uploadTechPackVersion = asyncHandler(async (req: Request, res: Resp
   });
   res.status(201).json(techPack);
 });
+
+// ADR 0018 (D1).
+export const cancelTechPack = asyncHandler(async (req: Request, res: Response) => {
+  const body = req.body as Record<string, unknown>;
+  const techPack = await techPackService.cancelTechPack(requireActor(req), req.params.id, {
+    reason: requireString(body, "reason"),
+  });
+  res.json(techPack);
+});
+
+export const deleteTechPack = asyncHandler(async (req: Request, res: Response) => {
+  await techPackService.deleteTechPack(requireActor(req), req.params.id);
+  res.status(204).send();
+});
+
+function versionNumberFrom(req: Request): number {
+  // Already validated as a positive integer by `versionNumberParam`.
+  return Number(req.params.versionNumber);
+}
+
+export const deleteTechPackVersion = asyncHandler(async (req: Request, res: Response) => {
+  await techPackService.deleteTechPackVersion(requireActor(req), req.params.id, versionNumberFrom(req));
+  res.status(204).send();
+});
