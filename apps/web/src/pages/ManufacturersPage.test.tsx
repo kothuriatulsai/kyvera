@@ -14,6 +14,7 @@ const ACME: ManufacturerMaster = {
   isActive: true,
   createdById: pmoUser.id,
   createdAt: '2026-10-01T00:00:00.000Z',
+  canDelete: false,
 }
 
 const SECOND: ManufacturerMaster = {
@@ -25,6 +26,7 @@ const SECOND: ManufacturerMaster = {
   isActive: false,
   createdById: pmoUser.id,
   createdAt: '2026-10-02T00:00:00.000Z',
+  canDelete: false,
 }
 
 describe('GET /manufacturers', () => {
@@ -87,6 +89,7 @@ describe('New manufacturer form', () => {
             isActive: true,
             createdById: pmoUser.id,
             createdAt: '2026-11-10T00:00:00.000Z',
+            canDelete: true,
           }
           manufacturers = [...manufacturers, created]
           return { status: 201, body: created }

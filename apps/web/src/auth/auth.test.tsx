@@ -20,6 +20,11 @@ const PROJECT: Project = {
   createdById: adminUser.id,
   createdBy: adminUser,
   createdAt: '2026-09-01T00:00:00.000Z',
+  cancelReason: null,
+  cancelledById: null,
+  cancelledBy: null,
+  cancelledAt: null,
+  canDelete: true,
 }
 
 const loginRoute: MockRoute = {

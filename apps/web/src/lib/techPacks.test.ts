@@ -11,6 +11,7 @@ const USER = {
   isActive: true,
   mustChangePassword: false,
   createdAt: '2026-09-01T00:00:00.000Z',
+  canDelete: true,
 }
 
 function techPack(overrides: Partial<TechPackListItem> = {}): TechPackListItem {
@@ -26,7 +27,9 @@ function techPack(overrides: Partial<TechPackListItem> = {}): TechPackListItem {
     voidedAt: null,
     voidedById: null,
     voidReason: null,
+    voidedVia: null,
     supersedesId: null,
+    canDelete: false,
     ...overrides,
   }
 }

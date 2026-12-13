@@ -100,6 +100,7 @@ const USER = {
   isActive: true,
   mustChangePassword: false,
   createdAt: '2026-09-01T00:00:00.000Z',
+  canDelete: true,
 }
 
 function version(decision?: ApprovalDecision, confirmed = false): TechPackVersion {
@@ -119,6 +120,7 @@ function version(decision?: ApprovalDecision, confirmed = false): TechPackVersio
     approval: decision
       ? { id: 'ap1', techPackVersionId: 'v1', decision, decidedById: USER.id, decidedBy: { ...USER, role: 'MANAGEMENT' }, decidedAt: USER.createdAt, notes: null }
       : null,
+    canDelete: false,
   }
 }
 

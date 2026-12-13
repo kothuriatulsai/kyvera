@@ -24,8 +24,14 @@ const PROTO_PROJECT: Project = {
     isActive: true,
     mustChangePassword: false,
     createdAt: '2026-09-01T00:00:00.000Z',
+    canDelete: false,
   },
   createdAt: '2026-09-01T00:00:00.000Z',
+  cancelReason: null,
+  cancelledById: null,
+  cancelledBy: null,
+  cancelledAt: null,
+  canDelete: true,
 }
 
 // The new project's own detail page, reached by navigating after a create -

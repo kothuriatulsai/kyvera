@@ -33,8 +33,14 @@ const protoProject: Project = {
     isActive: true,
     mustChangePassword: false,
     createdAt: '2026-09-01T00:00:00.000Z',
+    canDelete: false,
   },
   createdAt: '2026-09-01T00:00:00.000Z',
+  cancelReason: null,
+  cancelledById: null,
+  cancelledBy: null,
+  cancelledAt: null,
+  canDelete: true,
 }
 
 function techPack(overrides: Partial<TechPackListItem> = {}): TechPackListItem {
@@ -50,7 +56,9 @@ function techPack(overrides: Partial<TechPackListItem> = {}): TechPackListItem {
     voidedAt: null,
     voidedById: null,
     voidReason: null,
+    voidedVia: null,
     supersedesId: null,
+    canDelete: false,
     ...overrides,
   }
 }
@@ -71,10 +79,12 @@ function techPackDetail(overrides: Partial<TechPackDetail> = {}): TechPackDetail
     voidedById: null,
     voidedBy: null,
     voidReason: null,
+    voidedVia: null,
     supersedesId: null,
     supersedes: null,
     supersededBy: null,
     versions: [],
+    canDelete: true,
     ...overrides,
   }
 }

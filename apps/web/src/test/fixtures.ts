@@ -11,6 +11,7 @@ export const adminUser: UserSummary = {
   isActive: true,
   mustChangePassword: false,
   createdAt: SEPT_1,
+  canDelete: true,
 }
 
 export const financeUser: UserSummary = {
@@ -21,6 +22,7 @@ export const financeUser: UserSummary = {
   isActive: true,
   mustChangePassword: false,
   createdAt: SEPT_1,
+  canDelete: true,
 }
 
 export const adminSession: Session = { token: 'tok-admin', user: adminUser }
@@ -39,6 +41,7 @@ export const pmoUser: UserSummary = {
   isActive: true,
   mustChangePassword: false,
   createdAt: SEPT_1,
+  canDelete: true,
 }
 
 export const productDesignerUser: UserSummary = {
@@ -49,6 +52,7 @@ export const productDesignerUser: UserSummary = {
   isActive: true,
   mustChangePassword: false,
   createdAt: SEPT_1,
+  canDelete: true,
 }
 
 export const engineeringUser: UserSummary = {
@@ -59,6 +63,7 @@ export const engineeringUser: UserSummary = {
   isActive: true,
   mustChangePassword: false,
   createdAt: SEPT_1,
+  canDelete: true,
 }
 
 export const managementUser: UserSummary = {
@@ -69,6 +74,7 @@ export const managementUser: UserSummary = {
   isActive: true,
   mustChangePassword: false,
   createdAt: SEPT_1,
+  canDelete: true,
 }
 
 export const merchandiserUser: UserSummary = {
@@ -79,6 +85,7 @@ export const merchandiserUser: UserSummary = {
   isActive: true,
   mustChangePassword: false,
   createdAt: SEPT_1,
+  canDelete: true,
 }
 
 export const pmoSession: Session = { token: 'tok-pmo', user: pmoUser }

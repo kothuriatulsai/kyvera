@@ -26,6 +26,8 @@ export const PROJECT_PHASE_LABELS: Record<ProjectPhase, string> = {
 export const PROJECT_STATUS_LABELS: Record<ProjectStatus, string> = {
   ACTIVE: 'Active',
   COMPLETED: 'Completed',
+  // ADR 0018 (D1).
+  CANCELLED: 'Cancelled',
 }
 
 /** Human-readable role names for the Users page's role picker - the raw
