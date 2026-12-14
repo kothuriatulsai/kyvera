@@ -1,6 +1,7 @@
 import type {
   ChangeUserRoleRequest,
   CreateUserRequest,
+  DeactivateUserRequest,
   ProjectMembership,
   TemporaryPasswordResponse,
   UserSummary,
@@ -16,7 +17,10 @@ export const createUser = (body: CreateUserRequest) => apiPost<TemporaryPassword
 export const changeUserRole = (id: string, body: ChangeUserRoleRequest) =>
   apiPatch<UserSummary>(`/users/${enc(id)}/role`, body)
 
-export const deactivateUser = (id: string) => apiPost<UserSummary>(`/users/${enc(id)}/deactivate`)
+// ADR 0019 (N8): `force: true` re-submits after the admin has confirmed the
+// "Deactivate anyway" dialog's consequence list.
+export const deactivateUser = (id: string, body: DeactivateUserRequest = {}) =>
+  apiPost<UserSummary>(`/users/${enc(id)}/deactivate`, body)
 
 export const reactivateUser = (id: string) => apiPost<UserSummary>(`/users/${enc(id)}/reactivate`)
 
