@@ -166,6 +166,9 @@ export const apiPost = <T>(path: string, body: unknown = {}) =>
 export const apiPatch = <T>(path: string, body: unknown = {}) =>
   apiRequest<T>(path, { method: 'PATCH', body })
 
+/** A hard delete - every one of these endpoints responds 204 (ADR 0018). */
+export const apiDelete = <T = void>(path: string) => apiRequest<T>(path, { method: 'DELETE' })
+
 /**
  * POST a `FormData` body - file uploads. No `Content-Type` header is set: the
  * browser attaches its own `multipart/form-data` boundary, and setting one by

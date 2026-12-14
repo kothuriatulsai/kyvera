@@ -70,7 +70,7 @@ function techPackDetail(overrides: Partial<TechPackDetail> = {}): TechPackDetail
     id: 'tp1',
     code: 'TP-000001',
     projectId: 'p1',
-    project: { id: 'p1', code: 'PRJ-000001', name: 'Solar Lantern Proto', phase: 'PROTO' },
+    project: { id: 'p1', code: 'PRJ-000001', name: 'Solar Lantern Proto', phase: 'PROTO', status: 'ACTIVE' },
     phase: 'PROTO',
     createdById: productDesignerUser.id,
     createdBy: productDesignerUser,
@@ -206,6 +206,152 @@ describe('Project detail', () => {
   })
 })
 
+describe('Project actions (ADR 0018, D1)', () => {
+  it('shows Cancel to PMO while ACTIVE, but not Reopen', async () => {
+    stubDetail()
+    renderApp(PROJECT, { session: pmoSession })
+    await screen.findByRole('heading', { name: 'Actions' })
+    expect(screen.getByRole('button', { name: 'Cancel project' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Reopen project' })).toBeNull()
+  })
+
+  it('shows no Actions heading at all to a role with no Project actions', async () => {
+    const financeSession = ALL_SESSIONS.find((s) => s.user.role === 'FINANCE')!
+    stubDetail()
+    renderApp(PROJECT, { session: financeSession })
+
+    await screen.findByText('No members yet.')
+    expect(screen.queryByRole('heading', { name: 'Actions' })).toBeNull()
+  })
+
+  it('cancels with a reason, reloads showing the notice and CANCELLED status', async () => {
+    let project = protoProject
+    const api = stubApi([
+      { method: 'GET', path: PROJECT, respond: () => ({ body: project }) },
+      route('GET', /^\/tech-packs$/, { body: [] }),
+      route('GET', /^\/proto-requests$/, { body: [] }),
+      route('GET', `${PROJECT}/members`, { body: [] }),
+      {
+        method: 'POST',
+        path: `${PROJECT}/cancel`,
+        respond: (request) => {
+          project = {
+            ...project,
+            status: 'CANCELLED',
+            cancelReason: (request.body as { reason: string }).reason,
+            cancelledById: 'u-pmo',
+            cancelledBy: pmoUser,
+            cancelledAt: '2026-12-15T00:00:00.000Z',
+          }
+          return { body: project }
+        },
+      },
+    ])
+    renderApp(PROJECT, { session: pmoSession })
+    await screen.findByRole('button', { name: 'Cancel project' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel project' }))
+    // Two buttons now share the label ("Cancel project" opened the dialog,
+    // whose own confirm button reuses the same action-specific label) -
+    // the dialog's own confirm button is the last one, and starts disabled
+    // until a reason is entered.
+    const confirmButtons = screen.getAllByRole('button', { name: 'Cancel project' })
+    const confirmButton = confirmButtons[confirmButtons.length - 1] as HTMLButtonElement
+    expect(confirmButton.disabled).toBe(true)
+
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Product scrapped' } })
+    expect(confirmButton.disabled).toBe(false)
+    fireEvent.click(confirmButton)
+
+    await screen.findByText('Cancelled')
+    expect(screen.getByText(/Cancelled by Priya PMO on/)).toBeTruthy()
+    expect(screen.getByText(/Product scrapped/)).toBeTruthy()
+    const cancelCall = api.calls.find((c) => c.path === `${PROJECT}/cancel`)
+    expect(cancelCall?.body).toEqual({ reason: 'Product scrapped' })
+  })
+
+  it('shows Reopen to ADMIN, not PMO, once CANCELLED', async () => {
+    const cancelled: Project = {
+      ...protoProject,
+      status: 'CANCELLED',
+      cancelReason: 'Scrapped',
+      cancelledById: 'u-admin',
+      cancelledBy: { ...pmoUser, id: 'u-admin', name: 'Alex Admin', role: 'ADMIN' },
+      cancelledAt: '2026-12-15T00:00:00.000Z',
+    }
+    stubDetail({ project: cancelled })
+    renderApp(PROJECT, { session: adminSession })
+
+    await screen.findByRole('button', { name: 'Reopen project' })
+    expect(screen.queryByRole('button', { name: 'Cancel project' })).toBeNull()
+  })
+
+  it('reopens with a reason, reloads showing ACTIVE status and no notice', async () => {
+    let project: Project = {
+      ...protoProject,
+      status: 'CANCELLED',
+      cancelReason: 'Scrapped',
+      cancelledById: 'u-admin',
+      cancelledBy: { ...pmoUser, id: 'u-admin', name: 'Alex Admin', role: 'ADMIN' },
+      cancelledAt: '2026-12-15T00:00:00.000Z',
+    }
+    const api = stubApi([
+      { method: 'GET', path: PROJECT, respond: () => ({ body: project }) },
+      route('GET', /^\/tech-packs$/, { body: [] }),
+      route('GET', /^\/proto-requests$/, { body: [] }),
+      route('GET', `${PROJECT}/members`, { body: [] }),
+      {
+        method: 'POST',
+        path: `${PROJECT}/reopen`,
+        respond: () => {
+          project = { ...protoProject }
+          return { body: project }
+        },
+      },
+    ])
+    renderApp(PROJECT, { session: adminSession })
+    await screen.findByRole('button', { name: 'Reopen project' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen project' }))
+    const confirmButtons = screen.getAllByRole('button', { name: 'Reopen project' })
+    const confirmButton = confirmButtons[confirmButtons.length - 1] as HTMLButtonElement
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Revived' } })
+    fireEvent.click(confirmButton)
+
+    await screen.findByText('Active')
+    expect(screen.queryByText(/Cancelled by/)).toBeNull()
+    const reopenCall = api.calls.find((c) => c.path === `${PROJECT}/reopen`)
+    expect(reopenCall?.body).toEqual({ reason: 'Revived' })
+  })
+
+  it('deletes a Project with zero Tech Packs and navigates away', async () => {
+    const api = stubApi([
+      route('GET', PROJECT, { body: protoProject }),
+      route('GET', /^\/tech-packs$/, { body: [] }),
+      route('GET', /^\/proto-requests$/, { body: [] }),
+      route('GET', `${PROJECT}/members`, { body: [] }),
+      route('DELETE', PROJECT, { status: 204 }),
+      route('GET', '/projects', { body: [] }),
+    ])
+    renderApp(PROJECT, { session: pmoSession })
+    await screen.findByRole('button', { name: 'Delete project' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete project' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+
+    await screen.findByText('No projects yet.')
+    expect(api.calls.some((c) => c.path === PROJECT && c.method === 'DELETE')).toBe(true)
+  })
+
+  it('hides Delete when the API says canDelete is false', async () => {
+    stubDetail({ project: { ...protoProject, canDelete: false } })
+    renderApp(PROJECT, { session: pmoSession })
+
+    await screen.findByRole('button', { name: 'Cancel project' })
+    expect(screen.queryByRole('button', { name: 'Delete project' })).toBeNull()
+  })
+})
+
 describe('Create tech pack form', () => {
   it.each(['PRODUCT_DESIGNER', 'ADMIN'] as const)(
     'is shown to %s when the Project has no active TechPack',
@@ -264,6 +410,17 @@ describe('Create tech pack form', () => {
 
     await screen.findByText('TP-000001')
     expect(screen.getByRole('heading', { name: 'Create tech pack' })).toBeTruthy()
+  })
+
+  // ADR 0018 (D1): a CANCELLED Project freezes creation too - the API
+  // already 409s via assertProjectActive, this just avoids offering a form
+  // that would always fail.
+  it('is hidden once the Project is CANCELLED, even with no Tech Pack at all', async () => {
+    stubDetail({ project: { ...protoProject, status: 'CANCELLED' } })
+    renderApp(PROJECT, { session: productDesignerSession })
+
+    await screen.findByText('No tech packs yet.')
+    expect(screen.queryByRole('heading', { name: 'Create tech pack' })).toBeNull()
   })
 
   // Fixed lastModified: mergeFileSelections (U1) de-dupes on
@@ -536,6 +693,23 @@ describe('Team section', () => {
 
     await screen.findByText('No members yet.')
     expect(api.calls.some((c) => c.path === `${PROJECT}/members/${member.userId}/remove`)).toBe(true)
+  })
+
+  // ADR 0018 (D1): `assertProjectActive` already blocks add/remove
+  // server-side once CANCELLED - this proves the UI doesn't still offer
+  // controls that would only ever 409.
+  it('hides Add/Remove member controls once the Project is CANCELLED', async () => {
+    stubApi([
+      route('GET', PROJECT, { body: { ...protoProject, status: 'CANCELLED' } }),
+      route('GET', /^\/tech-packs$/, { body: [] }),
+      route('GET', /^\/proto-requests$/, { body: [] }),
+      route('GET', `${PROJECT}/members`, { body: [member] }),
+    ])
+    renderApp(PROJECT, { session: pmoSession })
+
+    await screen.findByText('Deepa Designer')
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add a member' })).toBeNull()
   })
 
   // N7: the API blocks removing a member who's still the assigned

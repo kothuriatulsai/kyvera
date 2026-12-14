@@ -4,9 +4,10 @@ import { fetchProtoRequests } from '../api/protoRequests'
 import { fetchTechPacks } from '../api/techPacks'
 import { AsyncView } from '../components/AsyncView'
 import { CreateTechPackForm } from '../components/CreateTechPackForm'
+import { ProjectActions } from '../components/ProjectActions'
 import { ProjectTeam } from '../components/ProjectTeam'
 import { useAuth } from '../auth/useAuth'
-import { useAsync } from '../hooks/useAsync'
+import { useAsyncWithReload } from '../hooks/useAsync'
 import { formatDate, PROJECT_PHASE_LABELS, PROJECT_STATUS_LABELS } from '../lib/format'
 import { canCreateTechPack, canManageMembers, canSeeTechPacksSection } from '../lib/sopPermissions'
 import { successorOf, sortTechPacks } from '../lib/techPacks'
@@ -16,7 +17,7 @@ export function ProjectDetailPage() {
   const { session } = useAuth()
   const navigate = useNavigate()
 
-  const state = useAsync(async () => {
+  const { state, reload } = useAsyncWithReload(async () => {
     const [project, techPacks, protoRequests] = await Promise.all([
       fetchProject(id),
       fetchTechPacks(id),
@@ -36,6 +37,14 @@ export function ProjectDetailPage() {
             <header className="detail-header">
               <h1>{project.name}</h1>
             </header>
+
+            {project.status === 'CANCELLED' && (
+              <p className="notice">
+                Cancelled by {project.cancelledBy?.name} on {formatDate(project.cancelledAt)}
+                {project.cancelReason ? ` — ${project.cancelReason}` : ''}.
+              </p>
+            )}
+
             <dl className="facts">
               <div>
                 <dt>Code</dt>
@@ -55,7 +64,21 @@ export function ProjectDetailPage() {
               </div>
             </dl>
 
-            <ProjectTeam projectId={project.id} canManage={Boolean(session && canManageMembers(session.user.role))} />
+            <ProjectActions
+              project={project}
+              onChanged={reload}
+              onDeleted={() => navigate('/projects')}
+            />
+
+            <ProjectTeam
+              projectId={project.id}
+              // ADR 0018 (D1): once CANCELLED, assertProjectActive already
+              // blocks add/remove server-side - this just avoids offering
+              // a control that would always 409.
+              canManage={Boolean(
+                session && canManageMembers(session.user.role) && project.status === 'ACTIVE',
+              )}
+            />
 
             {/* FINANCE/MERCHANDISER never browse Tech Packs (ADR 0013) - the
                 API already sends them an empty list either way, but showing
@@ -92,7 +115,10 @@ export function ProjectDetailPage() {
                   </ul>
                 )}
 
-                {canCreateTechPack(session.user.role, project, techPacks) && (
+                {/* ADR 0018 (D1): once CANCELLED, `assertProjectActive` already
+                    blocks the create itself server-side - this just avoids
+                    offering a form that would always 409. */}
+                {project.status === 'ACTIVE' && canCreateTechPack(session.user.role, project, techPacks) && (
                   <CreateTechPackForm
                     projectId={project.id}
                     onCreated={(techPack) => navigate(`/tech-packs/${techPack.id}`)}
