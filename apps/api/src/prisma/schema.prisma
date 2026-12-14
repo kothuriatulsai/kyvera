@@ -64,7 +64,7 @@ model User {
 
   projectsCreated          Project[]              @relation("ProjectCreator")
   projectsCancelled        Project[]              @relation("ProjectCanceller")
-  projectStatusChanges     ProjectStatusHistory[]  @relation("ProjectStatusHistoryActor")
+  projectStatusChanges     ProjectStatusHistory[] @relation("ProjectStatusHistoryActor")
   techPacksCreated         TechPack[]             @relation("TechPackCreator")
   techPacksVoided          TechPack[]             @relation("TechPackVoider")
   techPackVersionsUploaded TechPackVersion[]      @relation("TechPackVersionUploader")
@@ -89,6 +89,12 @@ model User {
   protoWorkCompletions       ProtoWork[]                     @relation("ProtoWorkCompleter")
   protoWorkDeliveryConfirmed ProtoWorkDeliveryConfirmation[] @relation("ProtoWorkDeliveryConfirmer")
   protoWorkUpdatesAuthored   ProtoWorkUpdate[]               @relation("ProtoWorkUpdateAuthor")
+
+  // ADR 0019 (N8).
+  protoWorkAssignmentHistoryFor ProtoWorkAssignmentHistory[] @relation("ProtoWorkAssignmentHistoryMerchandiser")
+  protoWorkAssignmentHistoryBy  ProtoWorkAssignmentHistory[] @relation("ProtoWorkAssignmentHistoryActor")
+  forcedDeactivations           ForcedDeactivation[]         @relation("ForcedDeactivationTarget")
+  forcedDeactivationsIssued     ForcedDeactivation[]         @relation("ForcedDeactivationActor")
 
   @@map("users")
 }
@@ -285,17 +291,17 @@ model TechPack {
   createdBy   User         @relation("TechPackCreator", fields: [createdById], references: [id], onDelete: Restrict)
   createdAt   DateTime     @default(now()) @map("created_at")
 
-  voidedAt   DateTime? @map("voided_at")
-  voidedById String?   @map("voided_by") @db.Uuid
-  voidedBy   User?     @relation("TechPackVoider", fields: [voidedById], references: [id], onDelete: Restrict)
-  voidReason String?   @map("void_reason")
+  voidedAt   DateTime?         @map("voided_at")
+  voidedById String?           @map("voided_by") @db.Uuid
+  voidedBy   User?             @relation("TechPackVoider", fields: [voidedById], references: [id], onDelete: Restrict)
+  voidReason String?           @map("void_reason")
   // ADR 0018 (D1): disambiguates the two ways this can happen for display -
   // "Voided by Management (rejected)" vs "Cancelled by <designer> - reason".
   // A real column rather than inferring it from `supersededBy` existing,
   // because a REJECTED successor's own zero-version TechPack can later be
   // hard-deleted on its own (unrelated action), which would silently flip
   // the inferred answer for the original row.
-  voidedVia TechPackVoidKind? @map("voided_via")
+  voidedVia  TechPackVoidKind? @map("voided_via")
 
   // Points from the new TechPack back at the one it replaced. Unique: a
   // voided TechPack has at most one successor.
@@ -544,8 +550,9 @@ model ProtoWork {
 
   createdAt DateTime @default(now()) @map("created_at")
 
-  deliveryConfirmations ProtoWorkDeliveryConfirmation[]
-  updates               ProtoWorkUpdate[]
+  deliveryConfirmations        ProtoWorkDeliveryConfirmation[]
+  updates                      ProtoWorkUpdate[]
+  protoWorkAssignmentHistories ProtoWorkAssignmentHistory[]
 
   @@index([projectId])
   @@map("proto_work")
@@ -581,6 +588,60 @@ model ProtoWorkUpdate {
 
   @@index([protoWorkId])
   @@map("proto_work_updates")
+}
+
+// ADR 0019 (N8): append-only, same "paired with a current-state column"
+// shape as ProtoWorkDeliveryConfirmation above - ProtoWork's own
+// assignedMerchandiserId/At/By only ever hold the *current* assignment, so
+// without this there'd be no record left once a forced deactivation (see
+// userManagementService.deactivateUser) resets a ProtoWork back to QUEUED
+// and clears them. Written on every real assignment too (ASSIGNED,
+// protoWorkService.assignMerchandiser - retrofitted so the trail has no gap
+// where the first assignment event would otherwise be missing), not just
+// the forced-unassign path (UNASSIGNED).
+model ProtoWorkAssignmentHistory {
+  id             String                    @id @default(uuid()) @db.Uuid
+  protoWorkId    String                    @map("proto_work_id") @db.Uuid
+  protoWork      ProtoWork                 @relation(fields: [protoWorkId], references: [id], onDelete: Restrict)
+  merchandiserId String                    @map("merchandiser_id") @db.Uuid
+  merchandiser   User                      @relation("ProtoWorkAssignmentHistoryMerchandiser", fields: [merchandiserId], references: [id], onDelete: Restrict)
+  action         ProtoWorkAssignmentAction
+  byId           String                    @map("by") @db.Uuid
+  by             User                      @relation("ProtoWorkAssignmentHistoryActor", fields: [byId], references: [id], onDelete: Restrict)
+  at             DateTime                  @default(now())
+
+  @@index([protoWorkId])
+  @@map("proto_work_assignment_history")
+}
+
+enum ProtoWorkAssignmentAction {
+  ASSIGNED
+  UNASSIGNED
+
+  @@map("proto_work_assignment_action")
+}
+
+// ADR 0019 (N8): the audit record for "Deactivate anyway" - an ADMIN
+// deactivating a user despite them still being the last active
+// PMO/Product Designer/Engineering member of one or more Projects, the
+// last active Management user, or the assigned Merchandiser on an
+// uncompleted Proto Work. `consequences` is the same rendered summary the
+// ConfirmDialog showed before the admin confirmed - a point-in-time
+// snapshot, not a live-joined view, so it keeps reading correctly even
+// after every Project it names is later fixed. No `reason` field - the
+// consequence list already is the record of what happened (ADR 0018's own
+// "require a reason on deactivation" rejection applies here too).
+model ForcedDeactivation {
+  id              String   @id @default(uuid()) @db.Uuid
+  userId          String   @map("user_id") @db.Uuid
+  user            User     @relation("ForcedDeactivationTarget", fields: [userId], references: [id], onDelete: Restrict)
+  deactivatedById String   @map("deactivated_by") @db.Uuid
+  deactivatedBy   User     @relation("ForcedDeactivationActor", fields: [deactivatedById], references: [id], onDelete: Restrict)
+  deactivatedAt   DateTime @default(now()) @map("deactivated_at")
+  consequences    String
+
+  @@index([userId])
+  @@map("forced_deactivations")
 }
 
 // ADR 0014: a stored, append-only event log, written in the same
@@ -625,6 +686,11 @@ enum NotificationType {
   PROJECT_CANCELLED
   PROJECT_REOPENED
   TECH_PACK_CANCELLED
+
+  // ADR 0019 (N8): a forced deactivation reset this Proto Work back to
+  // QUEUED - the reappearing ASSIGN_MERCHANDISER task alone isn't enough
+  // signal for something this disruptive.
+  PROTO_WORK_REASSIGNMENT_NEEDED
 
   @@map("notification_type")
 }

@@ -94,6 +94,23 @@ export interface LoginResponse {
   user: UserSummary;
 }
 
+/**
+ * ADR 0019 (N8): the shape of a 409 that's blocking an action because it
+ * would strand one or more Projects or Proto Works without anyone who can
+ * act on them - every such response carries this alongside the plain
+ * `error` string every API error already has, so the web app can render
+ * real `<Link>`s per item instead of (or alongside) the message text. Never
+ * both `projects` and `protoWorks` at once in practice - whichever a given
+ * block is actually naming (a "last active role member" block names
+ * Projects; the assigned-Merchandiser block names Proto Works) - but both
+ * are valid shapes since they're different kinds of list.
+ */
+export interface BlockedActionError {
+  error: string;
+  projects?: { id: string; code: string; name: string }[];
+  protoWorks?: { id: string; code: string }[];
+}
+
 // ---------------------------------------------------------------------------
 // SOP domain (ADR 0006/0007/0010 in the API) — Project, TechPack + versions,
 // Engineering confirmation / Management approval, Proto Request.
@@ -556,6 +573,21 @@ export interface ChangeUserRoleRequest {
   role: UserRole;
 }
 
+/** Body of `POST /users/:id/deactivate`. ADMIN only. ADR 0019 (N8): without
+ * `force`, deactivating the last active PMO/PRODUCT_DESIGNER/ENGINEERING
+ * member of one or more Projects, the last active MANAGEMENT user, or the
+ * assigned Merchandiser on an uncompleted Proto Work 409s with a
+ * `BlockedActionError` naming every one. `force: true` re-submits the same
+ * request after the admin has seen and confirmed that list in a
+ * `ConfirmDialog` ("Deactivate anyway") - the server recomputes the
+ * consequences itself rather than trusting whatever the client echoes
+ * back, then atomically creates the matching safety-net state (a Proto
+ * Work reset to `QUEUED`, an audit `ForcedDeactivation` row) before
+ * deactivating. */
+export interface DeactivateUserRequest {
+  force?: boolean;
+}
+
 /** Response of `POST /users` (201) and `POST /users/:id/reset-password`
  * (200). ADMIN only; neither takes a password from the admin - the server
  * generates one (ADR 0011) and sets `user.mustChangePassword`.
@@ -683,6 +715,26 @@ export const TASK_TYPES = [
   // confirmed Proto Request/active Proto Work - the PO's already issued and
   // work continues unchanged, just with an "inactive" badge.
   "REASSIGN_MANUFACTURER",
+  // ADR 0019 (N8): the Engineering mirror of ADD_PRODUCT_DESIGNER - a
+  // Project with a Tech Pack whose latest version has no confirmation yet
+  // and no active ENGINEERING member left to give one. Visible to *both*
+  // that Project's PMO members and ADMIN (unlike ADD_PRODUCT_DESIGNER,
+  // PMO-only, or ADD_PMO, ADMIN-only) - confirm has no ADMIN carve-in at
+  // all, so ADMIN needs direct visibility too, not just a PMO's.
+  "ADD_ENGINEER",
+  // ADR 0019 (N8, row 8): PMO's task when a Proto Request has a
+  // manufacturer assigned and no PO yet, and the Project has zero active
+  // FINANCE members - not a block (uploading a PO has a working ADMIN
+  // fallback and is a one-shot administrative step, not an ongoing
+  // responsibility), purely a visibility nudge, same shape as
+  // ADD_PRODUCT_DESIGNER/ADD_ENGINEER.
+  "ADD_FINANCE_MEMBER",
+  // ADR 0019 (N8, row 7): ADMIN-only, system-wide, un-Project-scoped - the
+  // one task type that omits projectId/projectCode (see below). Present
+  // exactly while zero active MANAGEMENT users exist at all; decide has no
+  // ADMIN carve-in either, so this is the same severity class as
+  // ADD_ENGINEER, just company-wide instead of per-Project.
+  "MANAGEMENT_UNAVAILABLE",
 ] as const;
 export type TaskType = (typeof TASK_TYPES)[number];
 
@@ -693,8 +745,12 @@ export interface Task {
   type: TaskType;
   message: string;
   link: string;
-  projectId: string;
-  projectCode: string;
+  /** Optional only for `MANAGEMENT_UNAVAILABLE` (ADR 0019) - the one task
+   * type with no single Project to point at, since it's a system-wide
+   * condition (zero active MANAGEMENT users), not a per-Project one. Every
+   * other task type always sets both. */
+  projectId?: string;
+  projectCode?: string;
   techPackId?: string;
   techPackCode?: string;
   versionNumber?: number;
@@ -736,6 +792,10 @@ export const NOTIFICATION_TYPES = [
   "PROJECT_CANCELLED",
   "PROJECT_REOPENED",
   "TECH_PACK_CANCELLED",
+  // ADR 0019 (N8): a forced deactivation reset this Proto Work back to
+  // QUEUED - the reappearing ASSIGN_MERCHANDISER task alone isn't enough
+  // signal for something this disruptive.
+  "PROTO_WORK_REASSIGNMENT_NEEDED",
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 

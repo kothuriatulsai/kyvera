@@ -82,6 +82,14 @@ export function countActiveAdmins(db: Db = prisma) {
   return db.user.count({ where: { role: "ADMIN", isActive: true } });
 }
 
+// ADR 0019 (N8, row 7): the same shape as `countActiveAdmins`, generalized -
+// `decide` has no ADMIN carve-in either (ADR 0009), so zero active
+// MANAGEMENT users is the exact same class of "nobody left who can do this
+// at all" problem ADR 0011 already solved for ADMIN.
+export function countActiveByRole(role: UserRole, db: Db = prisma) {
+  return db.user.count({ where: { role, isActive: true } });
+}
+
 // ADR 0014: recipient resolution for a notification whose role sees every
 // Project regardless of membership (MANAGEMENT only, since ADR 0017 moved
 // PMO off this list) - "everyone who can see this" is just every active
@@ -126,6 +134,11 @@ export async function hasHistory(id: string, db: Db = prisma): Promise<boolean> 
           protoWorkCompletions: true,
           protoWorkDeliveryConfirmed: true,
           protoWorkUpdatesAuthored: true,
+          // ADR 0019 (N8).
+          protoWorkAssignmentHistoryFor: true,
+          protoWorkAssignmentHistoryBy: true,
+          forcedDeactivations: true,
+          forcedDeactivationsIssued: true,
         },
       },
     },
