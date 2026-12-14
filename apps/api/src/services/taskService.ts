@@ -20,8 +20,12 @@ import * as visibility from "./visibility";
 
 async function designerTasks(actor: Actor): Promise<Task[]> {
   const visibleIds = await visibility.visibleProjectIds(actor);
+  // ADR 0018 (D1, Phase 4): excludes a CANCELLED Project's Tech Packs -
+  // every task-list query does, since they're moot and the Project is
+  // frozen anyway.
   const scope: Prisma.TechPackWhereInput = {
     voidedAt: null,
+    project: { status: { not: "CANCELLED" } },
     ...(visibleIds !== null ? { projectId: { in: visibleIds } } : {}),
   };
 
@@ -82,9 +86,11 @@ async function designerTasks(actor: Actor): Promise<Task[]> {
 
 async function engineeringTasks(actor: Actor): Promise<Task[]> {
   const visibleIds = await visibility.visibleProjectIds(actor);
+  // ADR 0018 (D1, Phase 4): see designerTasks's own comment.
   const scope: Prisma.TechPackWhereInput = {
     voidedAt: null,
     versions: { some: {} },
+    project: { status: { not: "CANCELLED" } },
     ...(visibleIds !== null ? { projectId: { in: visibleIds } } : {}),
   };
 
@@ -117,8 +123,12 @@ async function managementTasks(): Promise<Task[]> {
   const stageWhere = visibility.techPackStageWhere("MANAGEMENT");
   if (stageWhere === null) return [];
 
+  // ADR 0018 (D1, Phase 4): MANAGEMENT is see-all, so unlike every other
+  // role's own task query here, this one has no existing project-id scope
+  // to piggyback on - the exclusion has to be stated directly.
   const techPacks = await techPackRepository.findManyForDecisionTasks({
     voidedAt: null,
+    project: { status: { not: "CANCELLED" } },
     ...stageWhere,
   });
 
