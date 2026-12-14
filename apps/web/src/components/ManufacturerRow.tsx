@@ -1,7 +1,13 @@
 import { useState } from 'react'
 import type { ManufacturerMaster } from '@kyvera/shared-types'
 import { ApiError } from '../api/client'
-import { deactivateManufacturer, reactivateManufacturer, updateManufacturer } from '../api/manufacturers'
+import {
+  deactivateManufacturer,
+  deleteManufacturer,
+  reactivateManufacturer,
+  updateManufacturer,
+} from '../api/manufacturers'
+import { ConfirmDialog } from './ConfirmDialog'
 
 interface ManufacturerRowProps {
   manufacturer: ManufacturerMaster
@@ -19,6 +25,7 @@ export function ManufacturerRow({ manufacturer, onChanged }: ManufacturerRowProp
   const [contactPhone, setContactPhone] = useState(manufacturer.contactPhone ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
 
   function startEditing() {
     setName(manufacturer.name)
@@ -67,6 +74,12 @@ export function ManufacturerRow({ manufacturer, onChanged }: ManufacturerRowProp
     } finally {
       setBusy(false)
     }
+  }
+
+  async function handleDelete() {
+    await deleteManufacturer(manufacturer.id)
+    setConfirmingDelete(false)
+    await onChanged()
   }
 
   if (editing) {
@@ -121,11 +134,26 @@ export function ManufacturerRow({ manufacturer, onChanged }: ManufacturerRowProp
         <button type="button" disabled={busy} onClick={handleToggleActive}>
           {manufacturer.isActive ? 'Deactivate' : 'Reactivate'}
         </button>
+        {/* ADR 0018 (D1, N6): `canDelete` is the API's own up-front check
+            (never used on a Proto Request) - never offered speculatively. */}
+        {manufacturer.canDelete && (
+          <button type="button" disabled={busy} onClick={() => setConfirmingDelete(true)}>
+            Delete
+          </button>
+        )}
         {error && (
           <p role="alert" className="error">
             {error}
           </p>
         )}
+        <ConfirmDialog
+          open={confirmingDelete}
+          title={`Delete ${manufacturer.name}? This can't be undone.`}
+          confirmLabel="Delete"
+          danger
+          onConfirm={handleDelete}
+          onCancel={() => setConfirmingDelete(false)}
+        />
       </td>
     </tr>
   )

@@ -1,8 +1,16 @@
 import { useState } from 'react'
 import { USER_ROLES, type ProjectMembership, type UserRole, type UserSummary } from '@kyvera/shared-types'
 import { ApiError } from '../api/client'
-import { changeUserRole, deactivateUser, fetchProjectsForUser, reactivateUser, resetPassword } from '../api/users'
+import {
+  changeUserRole,
+  deactivateUser,
+  deleteUser,
+  fetchProjectsForUser,
+  reactivateUser,
+  resetPassword,
+} from '../api/users'
 import { useAuth } from '../auth/useAuth'
+import { canDeleteUser } from '../lib/sopPermissions'
 import { ConfirmDialog } from './ConfirmDialog'
 import { formatDate, USER_ROLE_LABELS } from '../lib/format'
 import { Popover } from './Popover'
@@ -35,6 +43,7 @@ export function UserRow({ user, onChanged }: UserRowProps) {
 
   const [confirmingReset, setConfirmingReset] = useState(false)
   const [passwordReveal, setPasswordReveal] = useState<{ email: string; temporaryPassword: string } | null>(null)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
 
   const [projectsOpen, setProjectsOpen] = useState(false)
   const [projects, setProjects] = useState<ProjectMembership[] | null>(null)
@@ -88,6 +97,14 @@ export function UserRow({ user, onChanged }: UserRowProps) {
     setPasswordReveal({ email: user.email, temporaryPassword: result.temporaryPassword })
     await onChanged()
   }
+
+  async function handleDelete() {
+    await deleteUser(user.id)
+    setConfirmingDelete(false)
+    await onChanged()
+  }
+
+  const showDelete = Boolean(session && canDeleteUser(session.user.role, user))
 
   return (
     <tr>
@@ -185,6 +202,14 @@ export function UserRow({ user, onChanged }: UserRowProps) {
             Reactivate
           </button>
         )}
+        {/* ADR 0018 (D1, N4): `canDelete` is the API's own up-front check
+            (zero rows across every history-bearing relation) - never offered
+            speculatively. */}
+        {showDelete && (
+          <button type="button" disabled={busy} onClick={() => setConfirmingDelete(true)}>
+            Delete
+          </button>
+        )}
         {error && (
           <p role="alert" className="error">
             {error}
@@ -198,6 +223,14 @@ export function UserRow({ user, onChanged }: UserRowProps) {
           onCancel={() => setConfirmingReset(false)}
         />
         <TemporaryPasswordModal reveal={passwordReveal} onClose={() => setPasswordReveal(null)} />
+        <ConfirmDialog
+          open={confirmingDelete}
+          title={`Delete ${user.name}? This can't be undone.`}
+          confirmLabel="Delete"
+          danger
+          onConfirm={handleDelete}
+          onCancel={() => setConfirmingDelete(false)}
+        />
       </td>
     </tr>
   )

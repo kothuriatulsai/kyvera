@@ -5,7 +5,7 @@ import type {
   TemporaryPasswordResponse,
   UserSummary,
 } from '@kyvera/shared-types'
-import { apiGet, apiPatch, apiPost } from './client'
+import { apiDelete, apiGet, apiPatch, apiPost } from './client'
 
 const enc = encodeURIComponent
 
@@ -23,3 +23,5 @@ export const reactivateUser = (id: string) => apiPost<UserSummary>(`/users/${enc
 export const resetPassword = (id: string) => apiPost<TemporaryPasswordResponse>(`/users/${enc(id)}/reset-password`)
 
 export const fetchProjectsForUser = (id: string) => apiGet<ProjectMembership[]>(`/users/${enc(id)}/projects`)
+
+export const deleteUser = (id: string) => apiDelete(`/users/${enc(id)}`)

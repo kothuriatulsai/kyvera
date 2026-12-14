@@ -1,5 +1,5 @@
 import type { CreateManufacturerRequest, ManufacturerMaster, UpdateManufacturerRequest } from '@kyvera/shared-types'
-import { apiGet, apiPatch, apiPost } from './client'
+import { apiDelete, apiGet, apiPatch, apiPost } from './client'
 
 const enc = encodeURIComponent
 
@@ -20,3 +20,5 @@ export const deactivateManufacturer = (id: string) =>
 
 export const reactivateManufacturer = (id: string) =>
   apiPost<ManufacturerMaster>(`/manufacturers/${enc(id)}/reactivate`)
+
+export const deleteManufacturer = (id: string) => apiDelete(`/manufacturers/${enc(id)}`)

@@ -189,6 +189,58 @@ describe('Deactivate / reactivate controls', () => {
   })
 })
 
+describe('Delete control (ADR 0018, D1, N4)', () => {
+  it('offers Delete only when the API marked the user canDelete', async () => {
+    stubApi([route('GET', '/users', { body: [ADMIN_USER, FINANCE_USER] })])
+    renderApp('/users', { session: adminSession })
+    const deletable = (await screen.findByText('Fran Finance')).closest('tr')!
+    const notDeletable = (await screen.findByText('admin@kyvera.dev')).closest('tr')!
+
+    expect(within(deletable).getByRole('button', { name: 'Delete' })).toBeTruthy()
+    expect(within(notDeletable).queryByRole('button', { name: 'Delete' })).toBeNull()
+  })
+
+  it('requires an explicit confirm, then deletes and reloads', async () => {
+    let users: UserSummary[] = [ADMIN_USER, FINANCE_USER]
+    const api = stubApi([
+      { method: 'GET', path: '/users', respond: () => ({ body: users }) },
+      {
+        method: 'DELETE',
+        path: '/users/u-finance',
+        respond: () => {
+          users = users.filter((u) => u.id !== 'u-finance')
+          return { status: 204 }
+        },
+      },
+    ])
+    renderApp('/users', { session: adminSession })
+    const row = (await screen.findByText('Fran Finance')).closest('tr')!
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Delete' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain("Delete Fran Finance? This can't be undone.")
+    expect(api.calls.some((c) => c.method === 'DELETE')).toBe(false) // still waiting on the confirm
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    await waitFor(() => expect(screen.queryByText('Fran Finance')).toBeNull())
+    expect(api.calls.some((c) => c.path === '/users/u-finance' && c.method === 'DELETE')).toBe(true)
+  })
+
+  it('cancelling sends no request', async () => {
+    const api = stubApi([route('GET', '/users', { body: [FINANCE_USER] })])
+    renderApp('/users', { session: adminSession })
+    await screen.findByText('Fran Finance')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.calls.some((c) => c.method === 'DELETE')).toBe(false)
+  })
+})
+
 describe('Reset password control', () => {
   it('requires an explicit confirm, then reveals the generated password exactly once', async () => {
     let user = FINANCE_USER
