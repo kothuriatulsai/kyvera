@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import type { ProjectMember, UserSummary } from '@kyvera/shared-types'
 import { ApiError } from '../api/client'
 import { addProjectMember, fetchMembershipCandidates, fetchProjectMembers, removeProjectMember } from '../api/projects'
@@ -64,17 +65,30 @@ function MemberRow({
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // ADR 0019 (N8): present only when the block was a structured one (the
+  // last active PRODUCT_DESIGNER/ENGINEERING on this Project, or the
+  // assigned Merchandiser on an uncompleted Proto Work) - unlike PMO
+  // (`isLastActivePmo`, precomputed client-side from the already-fetched
+  // member list), these conditions depend on Tech Pack/Proto Work state
+  // this component doesn't have, so they're only known once the server
+  // actually refuses - same "explain on failure" pattern N7 already used
+  // here before this ADR.
+  const [blockedProtoWorks, setBlockedProtoWorks] = useState<{ id: string; code: string }[] | null>(null)
 
   const isLastActivePmo = member.user.role === 'PMO' && member.user.isActive && activePmoCount <= 1
 
   async function handleRemove() {
     setBusy(true)
     setError(null)
+    setBlockedProtoWorks(null)
     try {
       await removeProjectMember(projectId, member.userId)
       await onChanged()
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
+      if (err instanceof ApiError && err.protoWorks && err.protoWorks.length > 0) {
+        setBlockedProtoWorks(err.protoWorks)
+      }
       setBusy(false)
     }
   }
@@ -97,6 +111,15 @@ function MemberRow({
         <p role="alert" className="error">
           {error}
         </p>
+      )}
+      {blockedProtoWorks && (
+        <ul>
+          {blockedProtoWorks.map((protoWork) => (
+            <li key={protoWork.id}>
+              <Link to={`/proto-work/${protoWork.id}`}>{protoWork.code}</Link>
+            </li>
+          ))}
+        </ul>
       )}
     </li>
   )

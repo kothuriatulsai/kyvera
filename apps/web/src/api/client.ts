@@ -1,3 +1,4 @@
+import type { BlockedActionError } from '@kyvera/shared-types'
 import { myActivityChanged } from '../lib/activityEvents'
 
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:4000'
@@ -5,11 +6,18 @@ const API_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://
 export class ApiError extends Error {
   /** HTTP status, or 0 when no response arrived at all (network error, CORS block). */
   readonly status: number
+  /** ADR 0019 (N8): present only on a structured blocked-action 409 - the
+   * Projects/Proto Works it's naming, for rendering real links instead of
+   * just the message text. */
+  readonly projects?: BlockedActionError['projects']
+  readonly protoWorks?: BlockedActionError['protoWorks']
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, details?: Pick<BlockedActionError, 'projects' | 'protoWorks'>) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.projects = details?.projects
+    this.protoWorks = details?.protoWorks
   }
 }
 
@@ -110,11 +118,16 @@ async function rawFetch(path: string, options: RawRequestOptions, isRetry = fals
         return rawFetch(path, options, true)
       }
     }
-    // The API's error middleware always responds with `{ error: string }`.
-    const errorBody = (await res.json().catch(() => null)) as { error?: string } | null
+    // The API's error middleware always responds with `{ error: string }`,
+    // and - on a blocked-action 409 (ADR 0019) - optionally `projects`/
+    // `protoWorks` too.
+    const errorBody = (await res.json().catch(() => null)) as Partial<BlockedActionError> | null
     if (res.status === 401 && options.authenticated) onSessionEnded?.()
     if (res.status === 403 && options.authenticated) onForbidden?.()
-    throw new ApiError(res.status, errorBody?.error ?? `Request failed with status ${res.status}`)
+    throw new ApiError(res.status, errorBody?.error ?? `Request failed with status ${res.status}`, {
+      projects: errorBody?.projects,
+      protoWorks: errorBody?.protoWorks,
+    })
   }
 
   return res
