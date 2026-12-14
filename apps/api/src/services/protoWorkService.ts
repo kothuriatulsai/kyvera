@@ -1,4 +1,5 @@
 import type { Prisma, ProtoWorkStatus } from "@prisma/client";
+import * as protoWorkAssignmentHistoryRepository from "../repositories/protoWorkAssignmentHistoryRepository";
 import * as protoWorkDeliveryConfirmationRepository from "../repositories/protoWorkDeliveryConfirmationRepository";
 import * as protoWorkRepository from "../repositories/protoWorkRepository";
 import * as protoWorkUpdateRepository from "../repositories/protoWorkUpdateRepository";
@@ -119,6 +120,18 @@ export async function assignMerchandiser(actor: Actor, protoWorkId: string, merc
     }
 
     await protoWorkRepository.assign(protoWorkId, { merchandiserId, assignedById: actor.id }, tx);
+    // ADR 0019 (N8): the paired append-only trail - current-state columns
+    // alone would lose this event the moment a forced deactivation (or a
+    // later reassignment) overwrites them.
+    await protoWorkAssignmentHistoryRepository.create(
+      {
+        protoWork: { connect: { id: protoWorkId } },
+        merchandiser: { connect: { id: merchandiserId } },
+        action: "ASSIGNED",
+        by: { connect: { id: actor.id } },
+      },
+      tx,
+    );
 
     await notificationService.notifyProtoWorkAssigned(tx, actor, protoWorkId, protoWork.code, merchandiserId);
 

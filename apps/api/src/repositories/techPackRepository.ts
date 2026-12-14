@@ -62,6 +62,41 @@ export function findActiveByProjectAndPhase(projectId: string, phase: ProjectPha
   return db.techPack.findFirst({ where: { projectId, phase, voidedAt: null } });
 }
 
+// ADR 0019 (N8, row 3): mirrors `canUploadVersion`'s own gate
+// (`!hasApprovedVersion`) exactly - "does this Project still have a Tech
+// Pack a Product Designer could still act on" (upload a version, or cancel
+// it). True even for a zero-version TechPack - there's nothing
+// version-specific to check yet, same reasoning `canUploadVersion` already
+// uses.
+export async function hasUnapprovedActiveTechPack(projectId: string, db: Db = prisma): Promise<boolean> {
+  const count = await db.techPack.count({
+    where: { projectId, voidedAt: null, versions: { none: { approval: { decision: "APPROVED" } } } },
+  });
+  return count > 0;
+}
+
+// ADR 0019 (N8, row 4): "does this Project have a Tech Pack whose *latest*
+// version has no Engineering confirmation yet" - not just "any version
+// unconfirmed," since an older, already-confirmed-and-superseded version
+// having a null confirmation would never happen, but the shape mirrors
+// `taskService.engineeringTasks`'s own REVIEW_VERSION condition regardless,
+// for consistency. Only considers TechPacks that have at least one version -
+// a zero-version TechPack is PRODUCT_DESIGNER's job (row 3), not
+// Engineering's, until something exists to confirm.
+export async function hasUnconfirmedLatestVersion(projectId: string, db: Db = prisma): Promise<boolean> {
+  const techPacks = await db.techPack.findMany({
+    where: { projectId, voidedAt: null, versions: { some: {} } },
+    select: {
+      versions: {
+        orderBy: { versionNumber: "desc" },
+        take: 1,
+        select: { confirmation: { select: { id: true } } },
+      },
+    },
+  });
+  return techPacks.some((tp) => tp.versions[0]?.confirmation === null);
+}
+
 // ADR 0018 (D1): a Project may be hard-deleted only if zero TechPack rows
 // exist for it, ever (even voided ones count as history) - ProtoRequest/
 // ProtoWork are unreachable without a TechPack existing first, so they need

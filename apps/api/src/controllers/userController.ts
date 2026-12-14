@@ -37,7 +37,12 @@ export const changeRole = asyncHandler(async (req: Request, res: Response) => {
 
 export const deactivateUser = asyncHandler(async (req: Request, res: Response) => {
   const actor = requireActor(req);
-  const user = await userManagementService.deactivateUser(actor.id, req.params.id);
+  const body = req.body as Record<string, unknown>;
+  // ADR 0019 (N8): "Deactivate anyway" - the admin has already seen the
+  // consequence list a non-`force` attempt 409s with and is re-submitting
+  // with explicit confirmation.
+  const force = body.force === true;
+  const user = await userManagementService.deactivateUser(actor, req.params.id, force);
   res.json(user);
 });
 

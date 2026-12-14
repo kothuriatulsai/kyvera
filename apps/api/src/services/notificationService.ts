@@ -34,7 +34,8 @@ async function notify(
     | "PROTO_WORK_COMPLETED"
     | "PROJECT_CANCELLED"
     | "PROJECT_REOPENED"
-    | "TECH_PACK_CANCELLED",
+    | "TECH_PACK_CANCELLED"
+    | "PROTO_WORK_REASSIGNMENT_NEEDED",
   message: string,
   link: string,
 ) {
@@ -323,6 +324,28 @@ export async function notifyProtoWorkCompleted(
     actor.id,
     "PROTO_WORK_COMPLETED",
     `${protoWorkCode} marked complete.`,
+    `/proto-work/${protoWorkId}`,
+  );
+}
+
+// ADR 0019 (N8): a forced deactivation reset this Proto Work back to
+// QUEUED - the reappearing ASSIGN_MERCHANDISER task alone isn't enough
+// signal for something this disruptive; the PMO explicitly needs to be
+// told why a Proto Work they thought was handled just came back.
+export async function notifyProtoWorkReassignmentNeeded(
+  tx: Prisma.TransactionClient,
+  actor: Actor,
+  protoWorkId: string,
+  protoWorkCode: string,
+  projectId: string,
+) {
+  const pmo = await projectMemberIdsByRole(tx, projectId, "PMO");
+  await notify(
+    tx,
+    pmo,
+    actor.id,
+    "PROTO_WORK_REASSIGNMENT_NEEDED",
+    `${protoWorkCode} needs a new Merchandiser - the previously assigned one was deactivated.`,
     `/proto-work/${protoWorkId}`,
   );
 }

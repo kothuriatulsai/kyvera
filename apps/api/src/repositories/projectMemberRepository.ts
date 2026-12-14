@@ -50,6 +50,20 @@ export function findUserIdsByProjectAndRole(projectId: string, role: UserRole, d
   });
 }
 
+// ADR 0019 (N8): every ACTIVE Project this user is currently a member of -
+// the candidate set for "are they the last active member of their own role
+// on any of these" (userManagementService's deactivate/change-role guards,
+// system-wide unlike projectService's own Project-scoped removeMember
+// check). `COMPLETED`/`CANCELLED` Projects are excluded - the same scoping
+// ADR 0017 point 7's `ADD_PMO` task already uses, since neither needs this
+// role to still be present.
+export function findActiveProjectsForUser(userId: string, db: Db = prisma) {
+  return db.projectMember.findMany({
+    where: { userId, project: { status: "ACTIVE" } },
+    select: { project: { select: { id: true, code: true, name: true } } },
+  });
+}
+
 export function create(data: Prisma.ProjectMemberCreateInput, db: Db = prisma) {
   return db.projectMember.create({ data, include: memberInclude });
 }

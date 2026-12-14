@@ -3,8 +3,10 @@ import type { Task } from "@kyvera/shared-types";
 import { getDeliveryReconfirmationIntervalDays } from "../config";
 import * as techPackRepository from "../repositories/techPackRepository";
 import * as projectRepository from "../repositories/projectRepository";
+import * as projectMemberRepository from "../repositories/projectMemberRepository";
 import * as protoRequestRepository from "../repositories/protoRequestRepository";
 import * as protoWorkRepository from "../repositories/protoWorkRepository";
+import * as userRepository from "../repositories/userRepository";
 import type { Actor } from "./tokenService";
 import * as visibility from "./visibility";
 
@@ -163,9 +165,11 @@ async function managementTasks(): Promise<Task[]> {
 // is now scoped to the Projects this PMO is actually a member of.
 async function pmoTasks(actor: Actor): Promise<Task[]> {
   const visibleIds = await visibility.visibleProjectIds(actor);
-  const [projectsWithoutTechPack, projectsWithoutDesigner] = await Promise.all([
+  const [projectsWithoutTechPack, projectsWithoutDesigner, projectsWithoutEngineer] = await Promise.all([
     projectRepository.findManyWithoutTechPacks(visibleIds),
     projectRepository.findManyWithoutActiveDesigner(visibleIds),
+    // ADR 0019 (N8).
+    projectRepository.findManyWithoutActiveEngineer(visibleIds),
   ]);
   const tasks: Task[] = projectsWithoutTechPack.map((project) => ({
     type: "WAITING_FOR_DESIGN",
@@ -181,6 +185,21 @@ async function pmoTasks(actor: Actor): Promise<Task[]> {
     tasks.push({
       type: "ADD_PRODUCT_DESIGNER",
       message: `Add a Product Designer to ${project.code}.`,
+      link: `/projects/${project.id}`,
+      projectId: project.id,
+      projectCode: project.code,
+      occurredAt: project.createdAt.toISOString(),
+      overdue: false,
+    });
+  }
+
+  // ADR 0019 (N8, row 4): confirm has no ADMIN carve-in, unlike every other
+  // "add someone" task here - PMO still needs its own visibility into this,
+  // same as adminTasks below gets.
+  for (const project of projectsWithoutEngineer) {
+    tasks.push({
+      type: "ADD_ENGINEER",
+      message: `Add an Engineering member to ${project.code}.`,
       link: `/projects/${project.id}`,
       projectId: project.id,
       projectCode: project.code,
@@ -235,6 +254,28 @@ async function pmoTasks(actor: Actor): Promise<Task[]> {
         occurredAt: pr.manufacturerAssignedAt!.toISOString(),
         overdue: false,
       });
+    }
+
+    // ADR 0019 (N8, row 8): awaiting a PO, and this Project has nobody who
+    // can upload one - not a block (uploading a PO has a working ADMIN
+    // fallback and is a one-shot administrative step, not an ongoing
+    // responsibility), purely a visibility nudge, same shape as
+    // ADD_PRODUCT_DESIGNER/ADD_ENGINEER.
+    if (pr.manufacturerId !== null && pr.poAttachment === null) {
+      const activeFinance = await projectMemberRepository.findUserIdsByProjectAndRole(pr.projectId, "FINANCE");
+      if (activeFinance.length === 0) {
+        tasks.push({
+          type: "ADD_FINANCE_MEMBER",
+          message: `Add a Finance member to ${pr.project.code} - ${pr.code} is awaiting a PO.`,
+          link: `/projects/${pr.projectId}`,
+          projectId: pr.projectId,
+          projectCode: pr.project.code,
+          protoRequestId: pr.id,
+          protoRequestCode: pr.code,
+          occurredAt: pr.manufacturerAssignedAt!.toISOString(),
+          overdue: false,
+        });
+      }
     }
   }
 
@@ -316,8 +357,18 @@ async function merchandiserTasks(actor: Actor): Promise<Task[]> {
 // N8's deactivate/role-change guard lands). ADMIN is see-all, so this is
 // always unscoped.
 async function adminTasks(): Promise<Task[]> {
-  const projectsWithoutPmo = await projectRepository.findManyWithoutActivePmo();
-  return projectsWithoutPmo.map((project) => ({
+  const [projectsWithoutPmo, projectsWithoutEngineer, activeManagement] = await Promise.all([
+    projectRepository.findManyWithoutActivePmo(),
+    // ADR 0019 (N8, row 4): ADMIN's own copy of the same list pmoTasks
+    // gets - confirm has no ADMIN carve-in, so ADMIN needs direct
+    // visibility too, not just a PMO's.
+    projectRepository.findManyWithoutActiveEngineer(null),
+    // ADR 0019 (N8, row 7): a single, un-Project-scoped task - present
+    // exactly while zero active MANAGEMENT users exist at all.
+    userRepository.countActiveByRole("MANAGEMENT"),
+  ]);
+
+  const tasks: Task[] = projectsWithoutPmo.map((project) => ({
     type: "ADD_PMO",
     message: `Add a PMO to ${project.code}.`,
     link: `/projects/${project.id}`,
@@ -326,6 +377,32 @@ async function adminTasks(): Promise<Task[]> {
     occurredAt: project.createdAt.toISOString(),
     overdue: false,
   }));
+
+  for (const project of projectsWithoutEngineer) {
+    tasks.push({
+      type: "ADD_ENGINEER",
+      message: `Add an Engineering member to ${project.code}.`,
+      link: `/projects/${project.id}`,
+      projectId: project.id,
+      projectCode: project.code,
+      occurredAt: project.createdAt.toISOString(),
+      overdue: false,
+    });
+  }
+
+  if (activeManagement === 0) {
+    tasks.push({
+      type: "MANAGEMENT_UNAVAILABLE",
+      message: "No active Management user - Tech Pack approvals are blocked.",
+      link: "/users",
+      // No Project to point at - see shared-types' own doc comment on
+      // Task.projectId/projectCode.
+      occurredAt: new Date().toISOString(),
+      overdue: false,
+    });
+  }
+
+  return tasks;
 }
 
 const TASK_LISTS: Partial<Record<UserRole, (actor: Actor) => Promise<Task[]>>> = {

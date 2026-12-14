@@ -1,11 +1,17 @@
 import { Prisma, type UserRole } from "@prisma/client";
 import * as userRepository from "../repositories/userRepository";
+import * as projectMemberRepository from "../repositories/projectMemberRepository";
 import * as protoWorkRepository from "../repositories/protoWorkRepository";
+import * as protoWorkAssignmentHistoryRepository from "../repositories/protoWorkAssignmentHistoryRepository";
+import * as forcedDeactivationRepository from "../repositories/forcedDeactivationRepository";
+import * as techPackRepository from "../repositories/techPackRepository";
 import { prisma } from "../repositories/prismaClient";
 import { normalizeEmail } from "./authService";
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "./errors";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError, type ConflictDetails } from "./errors";
+import * as notificationService from "./notificationService";
 import { generateTemporaryPassword, hashPassword } from "./passwordService";
 import * as sessionService from "./sessionService";
+import type { Actor } from "./tokenService";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_EMAIL_LENGTH = 254;
@@ -90,38 +96,150 @@ async function assertNotLastActiveAdmin(user: { role: UserRole; isActive: boolea
   }
 }
 
+// ---------------------------------------------------------------------------
+// ADR 0019 (N8): system-wide "would this strand a responsibility" checks -
+// deactivating, role-changing, or (for MANAGEMENT only) deleting a user who
+// is still the last active holder of one. `removeMember`'s own, Project-
+// scoped version of the PMO/Product-Designer/Engineering check lives in
+// projectService.ts (one Project, no override, same as this file's own
+// change-role path); this is the wider, multi-Project/system-wide version
+// deactivation needs, since a user can be the last one of their role on
+// several Projects, or the last active Management user company-wide, at
+// once.
+//
+// Remove-from-Team and change-role stay flat, unconditional blocks (no
+// override exists for either) - only deactivation gets the "Deactivate
+// anyway" override below, because deactivation is also this system's only
+// way to lock out a departed employee's account immediately, and that
+// security need outranks the workflow tidiness of never leaving a Project
+// short a role. Delete's own Management check (further below) is
+// deliberately not part of this shared computation - it's unconditional too,
+// but for a different reason (irreversible, nothing to create a safety net
+// out of afterward), not something `force` can ever bypass.
+// ---------------------------------------------------------------------------
+
+interface ResponsibilityConsequence {
+  message: string;
+  details: ConflictDetails;
+}
+
+const PROJECT_ROLE_CONDITIONS: Partial<Record<UserRole, (projectId: string) => Promise<boolean>>> = {
+  PRODUCT_DESIGNER: (projectId) => techPackRepository.hasUnapprovedActiveTechPack(projectId),
+  ENGINEERING: (projectId) => techPackRepository.hasUnconfirmedLatestVersion(projectId),
+};
+
+// N7/N4's own original check, unchanged in shape - every uncompleted Proto
+// Work still assigned to this user, anywhere.
+async function merchandiserConsequence(targetId: string): Promise<ResponsibilityConsequence | null> {
+  const assigned = await protoWorkRepository.findManyAssignedTo(targetId, null);
+  if (assigned.length === 0) return null;
+  const codes = assigned.map((pw) => pw.code).join(", ");
+  return {
+    message: `still the assigned Merchandiser on an uncompleted Proto Work (${codes})`,
+    details: { protoWorks: assigned.map((pw) => ({ id: pw.id, code: pw.code })) },
+  };
+}
+
+// PMO/PRODUCT_DESIGNER/ENGINEERING: every ACTIVE Project where this user is
+// the only active member of their own role, and (for Product Designer/
+// Engineering only) that role is still needed there.
+async function lastActiveRoleMemberConsequence(
+  targetId: string,
+  role: UserRole,
+): Promise<ResponsibilityConsequence | null> {
+  const candidates = await projectMemberRepository.findActiveProjectsForUser(targetId);
+  const condition = PROJECT_ROLE_CONDITIONS[role];
+  const affected: { id: string; code: string; name: string }[] = [];
+  for (const { project } of candidates) {
+    const activeIds = await projectMemberRepository.findUserIdsByProjectAndRole(project.id, role);
+    if (activeIds.length > 1) continue;
+    if (condition && !(await condition(project.id))) continue;
+    affected.push(project);
+  }
+  if (affected.length === 0) return null;
+  const codes = affected.map((p) => p.code).join(", ");
+  return {
+    message: `the only active ${role} on Project(s) ${codes}`,
+    details: { projects: affected },
+  };
+}
+
+// MANAGEMENT: company-wide, not Project-scoped at all - `decide` has no
+// ADMIN carve-in either (ADR 0009), so zero active Management users is the
+// same "nobody left who can do this at all" class of problem ADR 0011
+// already solved for ADMIN.
+async function lastActiveManagementConsequence(
+  targetId: string,
+  role: UserRole,
+): Promise<ResponsibilityConsequence | null> {
+  if (role !== "MANAGEMENT") return null;
+  const count = await userRepository.countActiveByRole("MANAGEMENT");
+  if (count > 1) return null;
+  return {
+    message: "the only active MANAGEMENT user - no Tech Pack can be decided until one exists again",
+    details: {},
+  };
+}
+
+async function responsibilityConsequences(targetId: string, role: UserRole): Promise<ResponsibilityConsequence[]> {
+  const results = await Promise.all([
+    role === "MERCHANDISER" ? merchandiserConsequence(targetId) : Promise.resolve(null),
+    role === "PMO" || role === "PRODUCT_DESIGNER" || role === "ENGINEERING"
+      ? lastActiveRoleMemberConsequence(targetId, role)
+      : Promise.resolve(null),
+    lastActiveManagementConsequence(targetId, role),
+  ]);
+  return results.filter((c): c is ResponsibilityConsequence => c !== null);
+}
+
+function mergeDetails(consequences: ResponsibilityConsequence[]): ConflictDetails {
+  const projects = consequences.flatMap((c) => c.details.projects ?? []);
+  const protoWorks = consequences.flatMap((c) => c.details.protoWorks ?? []);
+  return {
+    ...(projects.length > 0 ? { projects } : {}),
+    ...(protoWorks.length > 0 ? { protoWorks } : {}),
+  };
+}
+
+function consequencesMessage(action: string, consequences: ResponsibilityConsequence[]): string {
+  return `Cannot ${action} - they are ${consequences.map((c) => c.message).join("; ")}.`;
+}
+
+// Change-role stays a flat block, no override - see this section's own
+// opening comment for why that differs from deactivation.
 export async function changeRole(targetId: string, role: UserRole) {
   const user = await requireUser(targetId);
   if (role !== "ADMIN") {
     await assertNotLastActiveAdmin(user);
   }
+  if (role !== user.role) {
+    const consequences = await responsibilityConsequences(targetId, user.role);
+    if (consequences.length > 0) {
+      throw new ConflictError(
+        consequencesMessage("change this user's role", consequences),
+        mergeDetails(consequences),
+      );
+    }
+  }
   return withCanDelete(await userRepository.updateRole(targetId, role));
 }
 
-// ADR 0018 (D1, N4): reuses N7's own precedent (ADR 0017's
-// `assertNotResponsibleForUnfinishedWork`, built for Project-member
-// removal) but unscoped - system-wide, not one Project - since
-// deactivation is a system-wide action. Only has teeth for MERCHANDISER:
-// that's the only role with an actual "one specific person is responsible
-// for this specific unfinished thing" model anywhere in this codebase
-// (`ProtoWork.assignedMerchandiserId`) - every other role's work is picked
-// up by whoever of that role can see it, not one named person. The PMO
-// version of this same question (ADR 0017 point 5) and any equivalent for
-// Engineering/Design/Finance/Management stay deferred to N8 (#40) - see
-// the ADR's own reasoning for not inventing those here.
-async function assertNotResponsibleForUnfinishedWork(targetUserId: string) {
-  const assigned = await protoWorkRepository.findManyAssignedTo(targetUserId, null);
-  if (assigned.length === 0) return;
-
-  const codes = assigned.map((pw) => pw.code).join(", ");
-  throw new ConflictError(
-    `Cannot deactivate this user - they are still the assigned Merchandiser on an uncompleted Proto Work ` +
-      `(${codes}). Reassign it to someone else first.`,
-  );
-}
-
-export async function deactivateUser(actorId: string, targetId: string) {
-  if (actorId === targetId) {
+/**
+ * ADR 0019 (N8): without `force`, blocks exactly like `changeRole` does -
+ * same consequence computation, same 409. With `force: true`, after
+ * recomputing the consequences itself (never trusting whatever the client
+ * echoes back), atomically creates the matching safety-net state and
+ * records a `ForcedDeactivation` audit row before deactivating:
+ * - Merchandiser: every uncompleted Proto Work resets to `QUEUED`
+ *   (assignment history kept via `ProtoWorkAssignmentHistory`), and that
+ *   Project's PMO members are notified.
+ * - PMO/Product Designer/Engineering/Management: no state to write at all -
+ *   `ADD_PMO`/`ADD_PRODUCT_DESIGNER`/`ADD_ENGINEER`/the Management-
+ *   unavailable task are all computed live from current `isActive` state,
+ *   so they simply start appearing the instant this deactivation commits.
+ */
+export async function deactivateUser(actor: Actor, targetId: string, force = false) {
+  if (actor.id === targetId) {
     throw new ForbiddenError("You may not deactivate your own account");
   }
   const user = await requireUser(targetId);
@@ -132,8 +250,46 @@ export async function deactivateUser(actorId: string, targetId: string) {
   // already blocked above. Kept in case that changes (e.g. a future "admin
   // deactivates on someone's behalf" path that doesn't require being active).
   await assertNotLastActiveAdmin(user);
-  await assertNotResponsibleForUnfinishedWork(targetId);
-  const deactivated = await userRepository.setActive(targetId, false);
+
+  const consequences = await responsibilityConsequences(targetId, user.role);
+  if (consequences.length > 0 && !force) {
+    throw new ConflictError(
+      consequencesMessage("deactivate this user", consequences) +
+        ' Confirm "Deactivate anyway" to proceed - the Project(s)/Proto Work above will be flagged or reassigned automatically.',
+      mergeDetails(consequences),
+    );
+  }
+
+  const deactivated = await prisma.$transaction(async (tx) => {
+    if (consequences.length > 0) {
+      const merchandiserProtoWorks = consequences.find((c) => c.details.protoWorks)?.details.protoWorks ?? [];
+      for (const pw of merchandiserProtoWorks) {
+        await protoWorkAssignmentHistoryRepository.create(
+          {
+            protoWork: { connect: { id: pw.id } },
+            merchandiser: { connect: { id: targetId } },
+            action: "UNASSIGNED",
+            by: { connect: { id: actor.id } },
+          },
+          tx,
+        );
+        const reset = await protoWorkRepository.resetToQueued(pw.id, tx);
+        await notificationService.notifyProtoWorkReassignmentNeeded(tx, actor, pw.id, pw.code, reset.projectId);
+      }
+
+      await forcedDeactivationRepository.create(
+        {
+          user: { connect: { id: targetId } },
+          deactivatedBy: { connect: { id: actor.id } },
+          consequences: consequences.map((c) => c.message).join("; "),
+        },
+        tx,
+      );
+    }
+
+    return userRepository.setActive(targetId, false, tx);
+  });
+
   // ADR 0012: ends every session immediately, not just the access tokens
   // already outstanding - resolveActor's isActive check would eventually
   // catch those too, but a refresh could otherwise still mint a fresh one.
@@ -153,6 +309,12 @@ export async function reactivateUser(targetId: string) {
  * can't target yourself (same self-protection as `deactivateUser`), and
  * the last-active-admin guard applies here too - deleting the only active
  * admin would be exactly as bad as deactivating them.
+ *
+ * ADR 0019 (N8): the last active MANAGEMENT user can never be deleted,
+ * `force` or not - unlike deactivation, delete is irreversible and leaves
+ * nothing to create a safety net out of afterward; "deactivate instead" is
+ * always the available escape hatch here, same as every other
+ * `canDelete`-gated entity in this codebase.
  */
 export async function deleteUser(actorId: string, targetId: string): Promise<void> {
   if (actorId === targetId) {
@@ -160,6 +322,11 @@ export async function deleteUser(actorId: string, targetId: string): Promise<voi
   }
   const user = await requireUser(targetId);
   await assertNotLastActiveAdmin(user);
+
+  const managementConsequence = await lastActiveManagementConsequence(targetId, user.role);
+  if (managementConsequence) {
+    throw new ConflictError(`Cannot delete this user - they are ${managementConsequence.message}. Deactivate instead.`);
+  }
 
   if (await userRepository.hasHistory(targetId)) {
     throw new ConflictError(`${user.name} has history and cannot be deleted - deactivate instead`);

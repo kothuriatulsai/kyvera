@@ -83,6 +83,24 @@ export function findManyWithoutActiveDesigner(projectIds: string[] | null, db: D
   });
 }
 
+// ADR 0019 (N8): the Engineering mirror of findManyWithoutActiveDesigner
+// above - independent of Tech Pack state on purpose, same reasoning. Called
+// from *both* pmoTasks (scoped to that PMO's visible Projects) and
+// adminTasks (unscoped) - unlike ADD_PRODUCT_DESIGNER (PMO-only) or ADD_PMO
+// (ADMIN-only), confirm has no ADMIN carve-in at all, so ADMIN needs direct
+// visibility into which Projects are stuck, not just a PMO's.
+export function findManyWithoutActiveEngineer(projectIds: string[] | null, db: Db = prisma) {
+  return db.project.findMany({
+    where: {
+      members: { none: { user: { role: "ENGINEERING", isActive: true } } },
+      status: { not: "CANCELLED" },
+      ...(projectIds !== null ? { id: { in: projectIds } } : {}),
+    },
+    select: { id: true, code: true, name: true, createdAt: true },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
 // ADR 0017 point 7: ADMIN's safety-net task - every Project with no active
 // PMO member at all. Always unscoped (`null`) - only ADMIN (see-all) calls
 // this, and the whole point is to catch a Project nobody with PMO

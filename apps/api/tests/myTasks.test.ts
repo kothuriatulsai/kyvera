@@ -79,6 +79,13 @@ function taskTypesFor(tasks: Task[], techPackId: string) {
 describe("GET /me/tasks (ADR 0014)", () => {
   it("is always empty for ADMIN (ADR 0015 adds Slice B tasks for FINANCE/MERCHANDISER instead)", async () => {
     const { agent } = await createTestUser(app, "ADMIN");
+    // ADR 0019 (N8): a fresh test database starts with zero Management
+    // users at all, which would otherwise make MANAGEMENT_UNAVAILABLE fire
+    // here too - a true reading of that empty state, but not what this test
+    // is about. One active Management user is the normal, properly-staffed
+    // baseline every other test implicitly assumes; creating one here makes
+    // that assumption explicit instead of accidentally true.
+    await createTestUser(app, "MANAGEMENT");
     expect(await tasksFor(agent)).toEqual([]);
   });
 
@@ -318,7 +325,12 @@ describe("GET /me/tasks (ADR 0014)", () => {
       false,
     );
 
-    expect((await admin.post(`/users/${designerId}/deactivate`)).status).toBe(200);
+    // ADR 0019 (N8, row 3): this designer is the last active PRODUCT_DESIGNER
+    // on a Project with an active Tech Pack, so deactivating them is blocked
+    // by default now - `force: true` is this test's own proof that the
+    // ADD_PRODUCT_DESIGNER task still reappears once the override goes
+    // through, same as it already did before this ADR.
+    expect((await admin.post(`/users/${designerId}/deactivate`).send({ force: true })).status).toBe(200);
 
     expect((await tasksFor(pmo)).some((t) => t.type === "ADD_PRODUCT_DESIGNER" && t.projectId === project.id)).toBe(
       true,
