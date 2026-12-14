@@ -1,11 +1,14 @@
 import type {
+  ManufacturerMaster,
   Project,
   ProtoRequest,
   ProtoWork,
   TechPackDetail,
   TechPackListItem,
+  TechPackRemark,
   TechPackVersion,
   UserRole,
+  UserSummary,
 } from '@kyvera/shared-types'
 
 /**
@@ -25,6 +28,32 @@ export function canCreateProject(role: UserRole): boolean {
 /** ADR 0013: PMO/ADMIN manage a Project's membership. */
 export function canManageMembers(role: UserRole): boolean {
   return role === 'PMO' || role === 'ADMIN'
+}
+
+/** ADR 0018 (D1): same gate as `canManageMembers` - cancelling is a
+ * planning decision ("we're no longer pursuing this"), not a sign-off
+ * adjudication, so there's no ADR 0009 carve-out to apply here. Only
+ * while `ACTIVE` - nothing to cancel from `CANCELLED` or `COMPLETED`. */
+export function canCancelProject(role: UserRole, project: Pick<Project, 'status'>): boolean {
+  if (role !== 'PMO' && role !== 'ADMIN') return false
+  return project.status === 'ACTIVE'
+}
+
+/** ADR 0018 (D1): ADMIN only - narrower than cancel's own PMO-or-ADMIN
+ * gate, since undoing a cancellation is a correction/override, not a
+ * routine planning action (same reasoning as the `ADD_PMO` safety net,
+ * ADR 0017). Only while `CANCELLED`. */
+export function canReopenProject(role: UserRole, project: Pick<Project, 'status'>): boolean {
+  if (role !== 'ADMIN') return false
+  return project.status === 'CANCELLED'
+}
+
+/** ADR 0018 (D1): same PMO-or-ADMIN gate as cancel; `canDelete` is the
+ * API's own up-front check (zero Tech Packs ever) - never offered
+ * speculatively. */
+export function canDeleteProject(role: UserRole, project: Pick<Project, 'canDelete'>): boolean {
+  if (role !== 'PMO' && role !== 'ADMIN') return false
+  return project.canDelete
 }
 
 /** Mirrors `visibility.ts`'s `SEE_ALL_ROLES` (API) - ADMIN/MANAGEMENT
@@ -88,6 +117,38 @@ export function canUploadVersion(role: UserRole, techPack: TechPackState): boole
 }
 
 /**
+ * ADR 0018 (D1): standalone cancel, before Management's decision - same
+ * PRODUCT_DESIGNER/ADMIN gate as creating a TechPack/uploading a version,
+ * since this is the mirror-image action. Mirrors the server's own guard:
+ * blocked once voided (already handled some other way) or once any version
+ * has an approval - a REJECTED one already implies `voidedAt` is set
+ * (handled by the first check), so the only other value that can exist on a
+ * non-voided TechPack is APPROVED, which is exactly what makes it too late.
+ */
+export function canCancelTechPack(role: UserRole, techPack: Pick<TechPackDetail, 'voidedAt' | 'versions'>): boolean {
+  if (role !== 'PRODUCT_DESIGNER' && role !== 'ADMIN') return false
+  if (techPack.voidedAt !== null) return false
+  return !techPack.versions.some((v) => v.approval !== null)
+}
+
+/** ADR 0018 (D1): same gate as `canCancelTechPack`; `canDelete` is the
+ * API's own up-front check (zero versions ever) - never offered
+ * speculatively. */
+export function canDeleteTechPack(role: UserRole, techPack: Pick<TechPackDetail, 'canDelete'>): boolean {
+  if (role !== 'PRODUCT_DESIGNER' && role !== 'ADMIN') return false
+  return techPack.canDelete
+}
+
+/** ADR 0018 (D1): same gate as `canCancelTechPack`/`canDeleteTechPack` -
+ * whoever could have uploaded this version may remove their own mistake.
+ * `canDelete` is the API's own up-front check (latest version, nothing
+ * downstream yet). */
+export function canDeleteTechPackVersion(role: UserRole, version: Pick<TechPackVersion, 'canDelete'>): boolean {
+  if (role !== 'PRODUCT_DESIGNER' && role !== 'ADMIN') return false
+  return version.canDelete
+}
+
+/**
  * ENGINEERING, PRODUCT_DESIGNER or ADMIN, and only while the TechPack isn't
  * voided - deliberately no "latest version" or "approved" check: a remark is
  * discussion of review history and the API allows it on any version right up
@@ -96,6 +157,15 @@ export function canUploadVersion(role: UserRole, techPack: TechPackState): boole
 export function canRemark(role: UserRole, techPack: Pick<TechPackDetail, 'voidedAt'>): boolean {
   if (role !== 'ENGINEERING' && role !== 'PRODUCT_DESIGNER' && role !== 'ADMIN') return false
   return techPack.voidedAt === null
+}
+
+/** ADR 0018 (D1): no role check at all, unlike every other `canDelete*`
+ * predicate here - `canDelete` is already computed per-actor server-side
+ * (author-only, within the 15-minute window, nothing happened on the
+ * version since), so there's no separate role gate left to apply on top of
+ * it. */
+export function canDeleteTechPackRemark(remark: Pick<TechPackRemark, 'canDelete'>): boolean {
+  return remark.canDelete
 }
 
 /**
@@ -146,6 +216,14 @@ export function canDecide(
 /** PMO/ADMIN only, end to end (`/manufacturers`) - ADR 0015 point 1. */
 export function canManageManufacturers(role: UserRole): boolean {
   return role === 'PMO' || role === 'ADMIN'
+}
+
+/** ADR 0018 (D1, N6): same PMO-or-ADMIN gate as every other Manufacturer
+ * action; `canDelete` is the API's own up-front check (never used on a
+ * Proto Request) - never offered speculatively. */
+export function canDeleteManufacturer(role: UserRole, manufacturer: Pick<ManufacturerMaster, 'canDelete'>): boolean {
+  if (role !== 'PMO' && role !== 'ADMIN') return false
+  return manufacturer.canDelete
 }
 
 type ProtoRequestStage4 = Pick<ProtoRequest, 'manufacturerId' | 'poAttachment' | 'confirmedAt'>
@@ -236,4 +314,20 @@ export function canCompleteProtoWork(
 ): boolean {
   if (!isAssignedMerchandiser(role, actorId, protoWork)) return false
   return protoWork.status === 'ASSIGNED'
+}
+
+// ---------------------------------------------------------------------------
+// User management (ADR 0010/0011). `/users` is already ADMIN-only end to
+// end (the route itself 404s everyone else via RequireRole) - this one
+// predicate exists only to decide whether the Delete button on a given row
+// should be offered at all, same reasoning as every `canDelete*` function
+// above.
+// ---------------------------------------------------------------------------
+
+/** ADR 0018 (D1, N4): ADMIN only (matches the route); `canDelete` is the
+ * API's own up-front check (zero rows across every history-bearing
+ * relation on `User`) - never offered speculatively. */
+export function canDeleteUser(role: UserRole, user: Pick<UserSummary, 'canDelete'>): boolean {
+  if (role !== 'ADMIN') return false
+  return user.canDelete
 }

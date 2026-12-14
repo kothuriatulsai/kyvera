@@ -1,11 +1,13 @@
 import type {
   AddProjectMemberRequest,
+  CancelProjectRequest,
   CreateProjectRequest,
   Project,
   ProjectMember,
+  ReopenProjectRequest,
   UserSummary,
 } from '@kyvera/shared-types'
-import { apiGet, apiPost } from './client'
+import { apiDelete, apiGet, apiPost } from './client'
 
 const enc = encodeURIComponent
 
@@ -29,3 +31,11 @@ export const addProjectMember = (projectId: string, body: AddProjectMemberReques
 
 export const removeProjectMember = (projectId: string, userId: string) =>
   apiPost<void>(`/projects/${enc(projectId)}/members/${enc(userId)}/remove`)
+
+export const cancelProject = (id: string, body: CancelProjectRequest) =>
+  apiPost<Project>(`/projects/${enc(id)}/cancel`, body)
+
+export const reopenProject = (id: string, body: ReopenProjectRequest) =>
+  apiPost<Project>(`/projects/${enc(id)}/reopen`, body)
+
+export const deleteProject = (id: string) => apiDelete(`/projects/${enc(id)}`)

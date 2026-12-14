@@ -12,17 +12,25 @@ import {
   canAssignManufacturer,
   canAssignMerchandiser,
   canBeRemovedFromProject,
+  canCancelProject,
+  canCancelTechPack,
   canCompleteProtoWork,
   canConfirm,
   canConfirmProtoRequest,
   canCreateProject,
   canCreateTechPack,
   canDecide,
+  canDeleteManufacturer,
+  canDeleteProject,
+  canDeleteTechPack,
+  canDeleteTechPackVersion,
+  canDeleteUser,
   canManageManufacturers,
   canManageMembers,
   canPostProtoWorkUpdate,
   canReconfirmDeliveryDate,
   canRemark,
+  canReopenProject,
   canSeeTechPacksSection,
   canUploadPo,
   canUploadVersion,
@@ -227,6 +235,58 @@ describe('canDecide', () => {
   })
 })
 
+describe('canCancelTechPack', () => {
+  it.each(['PRODUCT_DESIGNER', 'ADMIN'] as UserRole[])('allows %s before any decision', (role) => {
+    expect(canCancelTechPack(role, techPackState(null, [version()]))).toBe(true)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'PRODUCT_DESIGNER' && role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canCancelTechPack(role, techPackState(null, [version()]))).toBe(false)
+  })
+
+  it('forbids it once already voided', () => {
+    expect(canCancelTechPack('PRODUCT_DESIGNER', techPackState('2026-10-01T00:00:00.000Z', [version()]))).toBe(
+      false,
+    )
+  })
+
+  it('forbids it once any version is approved', () => {
+    expect(canCancelTechPack('PRODUCT_DESIGNER', techPackState(null, [version('APPROVED')]))).toBe(false)
+  })
+
+  it('allows it with no versions at all', () => {
+    expect(canCancelTechPack('PRODUCT_DESIGNER', techPackState(null, []))).toBe(true)
+  })
+})
+
+describe('canDeleteTechPack', () => {
+  it.each(['PRODUCT_DESIGNER', 'ADMIN'] as UserRole[])('allows %s when canDelete is true', (role) => {
+    expect(canDeleteTechPack(role, { canDelete: true })).toBe(true)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'PRODUCT_DESIGNER' && role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canDeleteTechPack(role, { canDelete: true })).toBe(false)
+  })
+
+  it('forbids it when the API says canDelete is false - never offered speculatively', () => {
+    expect(canDeleteTechPack('PRODUCT_DESIGNER', { canDelete: false })).toBe(false)
+  })
+})
+
+describe('canDeleteTechPackVersion', () => {
+  it.each(['PRODUCT_DESIGNER', 'ADMIN'] as UserRole[])('allows %s when canDelete is true', (role) => {
+    expect(canDeleteTechPackVersion(role, { canDelete: true })).toBe(true)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'PRODUCT_DESIGNER' && role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canDeleteTechPackVersion(role, { canDelete: true })).toBe(false)
+  })
+
+  it('forbids it when the API says canDelete is false', () => {
+    expect(canDeleteTechPackVersion('PRODUCT_DESIGNER', { canDelete: false })).toBe(false)
+  })
+})
+
 describe('canManageMembers', () => {
   it.each(['PMO', 'ADMIN'] as UserRole[])('allows %s', (role) => {
     expect(canManageMembers(role)).toBe(true)
@@ -234,6 +294,52 @@ describe('canManageMembers', () => {
 
   it.each(ALL_ROLES.filter((role) => role !== 'PMO' && role !== 'ADMIN'))('forbids %s', (role) => {
     expect(canManageMembers(role)).toBe(false)
+  })
+})
+
+describe('canCancelProject', () => {
+  it.each(['PMO', 'ADMIN'] as UserRole[])('allows %s while ACTIVE', (role) => {
+    expect(canCancelProject(role, { status: 'ACTIVE' })).toBe(true)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'PMO' && role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canCancelProject(role, { status: 'ACTIVE' })).toBe(false)
+  })
+
+  it.each(['CANCELLED', 'COMPLETED'] as const)('forbids it once %s', (status) => {
+    expect(canCancelProject('PMO', { status })).toBe(false)
+  })
+})
+
+describe('canReopenProject', () => {
+  it('allows ADMIN while CANCELLED', () => {
+    expect(canReopenProject('ADMIN', { status: 'CANCELLED' })).toBe(true)
+  })
+
+  it('forbids PMO - narrower than the cancel gate', () => {
+    expect(canReopenProject('PMO', { status: 'CANCELLED' })).toBe(false)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canReopenProject(role, { status: 'CANCELLED' })).toBe(false)
+  })
+
+  it.each(['ACTIVE', 'COMPLETED'] as const)('forbids it while %s - nothing to reopen', (status) => {
+    expect(canReopenProject('ADMIN', { status })).toBe(false)
+  })
+})
+
+describe('canDeleteProject', () => {
+  it.each(['PMO', 'ADMIN'] as UserRole[])('allows %s when canDelete is true', (role) => {
+    expect(canDeleteProject(role, { canDelete: true })).toBe(true)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'PMO' && role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canDeleteProject(role, { canDelete: true })).toBe(false)
+  })
+
+  it('forbids it when the API says canDelete is false - never offered speculatively', () => {
+    expect(canDeleteProject('PMO', { canDelete: false })).toBe(false)
   })
 })
 
@@ -288,6 +394,20 @@ describe('canManageManufacturers', () => {
 
   it.each(ALL_ROLES.filter((role) => role !== 'PMO' && role !== 'ADMIN'))('forbids %s', (role) => {
     expect(canManageManufacturers(role)).toBe(false)
+  })
+})
+
+describe('canDeleteManufacturer', () => {
+  it.each(['PMO', 'ADMIN'] as UserRole[])('allows %s when canDelete is true', (role) => {
+    expect(canDeleteManufacturer(role, { canDelete: true })).toBe(true)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'PMO' && role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canDeleteManufacturer(role, { canDelete: true })).toBe(false)
+  })
+
+  it('forbids it when the API says canDelete is false - never offered speculatively', () => {
+    expect(canDeleteManufacturer('PMO', { canDelete: false })).toBe(false)
   })
 })
 
@@ -470,5 +590,19 @@ describe('canCompleteProtoWork', () => {
   it('forbids it once already completed', () => {
     const completed = protoWork({ status: 'COMPLETED', assignedMerchandiserId: 'u-merch' })
     expect(canCompleteProtoWork('MERCHANDISER', 'u-merch', completed)).toBe(false)
+  })
+})
+
+describe('canDeleteUser', () => {
+  it('allows ADMIN when canDelete is true', () => {
+    expect(canDeleteUser('ADMIN', { canDelete: true })).toBe(true)
+  })
+
+  it.each(ALL_ROLES.filter((role) => role !== 'ADMIN'))('forbids %s', (role) => {
+    expect(canDeleteUser(role, { canDelete: true })).toBe(false)
+  })
+
+  it('forbids it when the API says canDelete is false - never offered speculatively', () => {
+    expect(canDeleteUser('ADMIN', { canDelete: false })).toBe(false)
   })
 })

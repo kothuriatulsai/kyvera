@@ -43,6 +43,9 @@ jobs:
       E2E_MERCHANDISER_PASSWORD: ci-only-seed-password-not-used-anywhere-else
       E2E_MERCHANDISER2_EMAIL: merchandiser2@kyvera.dev
       E2E_MERCHANDISER2_PASSWORD: ci-only-seed-password-not-used-anywhere-else
+      # D1 (ADR 0018)'s own smoke test - Project reopen is ADMIN-only.
+      E2E_ADMIN_EMAIL: admin@kyvera.dev
+      E2E_ADMIN_PASSWORD: ci-only-seed-password-not-used-anywhere-else
     services:
       postgres:
         image: postgres:16-alpine

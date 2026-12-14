@@ -191,6 +191,60 @@ describe('Deactivate / reactivate controls', () => {
   })
 })
 
+describe('Delete control (ADR 0018, D1, N6)', () => {
+  it('offers Delete only when the API marked the manufacturer canDelete', async () => {
+    const deletableManufacturer = { ...SECOND, canDelete: true }
+    stubApi([route('GET', '/manufacturers', { body: [ACME, deletableManufacturer] })])
+    renderApp('/manufacturers', { session: pmoSession })
+
+    const notDeletable = (await screen.findByText('Acme Fabrication')).closest('tr')!
+    const deletable = screen.getByText('Second Fabrication').closest('tr')!
+
+    expect(within(notDeletable).queryByRole('button', { name: 'Delete' })).toBeNull()
+    expect(within(deletable).getByRole('button', { name: 'Delete' })).toBeTruthy()
+  })
+
+  it('requires an explicit confirm, then deletes and reloads', async () => {
+    let manufacturers: ManufacturerMaster[] = [{ ...ACME, canDelete: true }]
+    const api = stubApi([
+      { method: 'GET', path: '/manufacturers', respond: () => ({ body: manufacturers }) },
+      {
+        method: 'DELETE',
+        path: '/manufacturers/m-acme',
+        respond: () => {
+          manufacturers = []
+          return { status: 204 }
+        },
+      },
+    ])
+    renderApp('/manufacturers', { session: pmoSession })
+    await screen.findByText('Acme Fabrication')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain("Delete Acme Fabrication? This can't be undone.")
+    expect(api.calls.some((c) => c.method === 'DELETE')).toBe(false) // still waiting on the confirm
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    await screen.findByText('No manufacturers yet.')
+    expect(api.calls.some((c) => c.path === '/manufacturers/m-acme' && c.method === 'DELETE')).toBe(true)
+  })
+
+  it('cancelling sends no request', async () => {
+    const api = stubApi([route('GET', '/manufacturers', { body: [{ ...ACME, canDelete: true }] })])
+    renderApp('/manufacturers', { session: pmoSession })
+    await screen.findByText('Acme Fabrication')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.calls.some((c) => c.method === 'DELETE')).toBe(false)
+  })
+})
+
 describe('Manufacturers nav link', () => {
   it.each([pmoSession, adminSession])('is shown to $user.role', async (session) => {
     stubApi([route('GET', '/projects', { body: [] })])

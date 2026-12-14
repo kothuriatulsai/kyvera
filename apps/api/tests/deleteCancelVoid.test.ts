@@ -60,7 +60,7 @@ function notificationsFor(recipientId: string) {
 
 describe("POST /projects/:id/cancel (ADR 0018, D1)", () => {
   it("PMO member cancels an ACTIVE Project with a reason", async () => {
-    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: pmo, id: pmoId } = await createTestUser(app, "PMO");
     const project = await createProject(pmo);
 
     const res = await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "Product scrapped" });
@@ -69,6 +69,12 @@ describe("POST /projects/:id/cancel (ADR 0018, D1)", () => {
     expect(res.body.status).toBe("CANCELLED");
     expect(res.body.cancelReason).toBe("Product scrapped");
     expect(res.body.cancelledAt).not.toBeNull();
+    // Caught by a screenshot check, not this test originally: the response
+    // used to be missing `cancelledBy` entirely (not just a null id) -
+    // `cancelledById` alone, being a plain scalar, stayed green the whole
+    // time.
+    expect(res.body.cancelledById).toBe(pmoId);
+    expect(res.body.cancelledBy?.name).toBe("Test pmo");
   });
 
   it("ADMIN may cancel too", async () => {
@@ -229,6 +235,27 @@ describe("DELETE /projects/:id (ADR 0018, D1)", () => {
   it("404s an unknown Project", async () => {
     const { agent: pmo } = await createTestUser(app, "PMO");
     expect((await pmo.delete(`/projects/${randomUUID()}`)).status).toBe(404);
+  });
+
+  // Found by actually running the Cancel -> Reopen -> Delete flow end to
+  // end (a screenshot check, not a scratch script): `removeWithMembership`
+  // didn't clear `ProjectStatusHistory` rows, so a Project that had ever
+  // been cancelled and reopened could never be deleted even with zero
+  // TechPacks - the FK backstop caught it, but for the wrong reason
+  // (ProjectStatusHistory is bookkeeping, not real history).
+  it("hard-deletes a Project that was previously cancelled and reopened", async () => {
+    const { agent: pmo } = await createTestUser(app, "PMO");
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const project = await createProject(pmo);
+    await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "x" });
+    await admin.post(`/projects/${project.id}/reopen`).send({ reason: "y" });
+
+    const res = await pmo.delete(`/projects/${project.id}`);
+
+    expect(res.status).toBe(204);
+    expect(await prisma.project.findUnique({ where: { id: project.id } })).toBeNull();
+    expect(await prisma.projectStatusHistory.findMany({ where: { projectId: project.id } })).toHaveLength(0);
+    createdProjectIds.splice(createdProjectIds.indexOf(project.id), 1);
   });
 });
 
@@ -561,6 +588,22 @@ describe("DELETE /tech-packs/:id/versions/:versionNumber/remarks/:remarkId (ADR 
     expect(res.body.deletedById).toBe(engineeringId);
   });
 
+  // ADR 0018 (D1): GET /tech-packs/:id is what the web app's "Remark
+  // deleted by X on Y" placeholder actually reads - the populated
+  // `deletedBy` relation, not just the scalar `deletedById`, must survive
+  // there too. Found the same way as the missing `cancelledBy` on Project:
+  // looking at the rendered page, which read "Remark deleted by on Y" with
+  // the name silently missing.
+  it("GET /tech-packs/:id reflects the populated deletedBy relation, not just its id", async () => {
+    const { engineering, engineeringId, techPack, remarkId } = await setUpRemark();
+    await engineering.delete(`/tech-packs/${techPack.id}/versions/1/remarks/${remarkId}`);
+
+    const res = await engineering.get(`/tech-packs/${techPack.id}`);
+    const remark = res.body.versions[0].remarks.find((r: { id: string }) => r.id === remarkId);
+    expect(remark.deletedById).toBe(engineeringId);
+    expect(remark.deletedBy?.name).toBe("Test engineering");
+  });
+
   it("forbids a non-author, including ADMIN", async () => {
     const { designer, techPack, remarkId } = await setUpRemark();
     const { agent: admin } = await createTestUser(app, "ADMIN");
@@ -599,6 +642,26 @@ describe("DELETE /tech-packs/:id/versions/:versionNumber/remarks/:remarkId (ADR 
     await uploadAnotherVersion(designer, techPack.id);
 
     expect((await engineering.delete(`/tech-packs/${techPack.id}/versions/1/remarks/${remarkId}`)).status).toBe(409);
+  });
+
+  // ADR 0018 (D1): GET /tech-packs/:id is what the web app actually reads
+  // for the per-remark Delete button - a remark's `canDelete` must be
+  // populated there too, not only on the dedicated (unused by the web app)
+  // GET .../remarks list endpoint. Found by actually looking at the
+  // rendered page: the button never appeared at all, for anyone, regardless
+  // of timing - `getTechPack` was shaping `versions[].canDelete` but never
+  // touched `versions[].remarks[].canDelete`.
+  it("GET /tech-packs/:id reflects the author's own canDelete on each remark, false for everyone else", async () => {
+    const { engineering, engineeringId, designer, techPack, remarkId } = await setUpRemark();
+
+    const asAuthor = await engineering.get(`/tech-packs/${techPack.id}`);
+    const remarkAsAuthor = asAuthor.body.versions[0].remarks.find((r: { id: string }) => r.id === remarkId);
+    expect(remarkAsAuthor.canDelete).toBe(true);
+    expect(remarkAsAuthor.authorId).toBe(engineeringId);
+
+    const asNonAuthor = await designer.get(`/tech-packs/${techPack.id}`);
+    const remarkAsNonAuthor = asNonAuthor.body.versions[0].remarks.find((r: { id: string }) => r.id === remarkId);
+    expect(remarkAsNonAuthor.canDelete).toBe(false);
   });
 });
 

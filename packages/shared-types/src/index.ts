@@ -291,7 +291,11 @@ export interface TechPackDetail {
   id: string;
   code: string;
   projectId: string;
-  project: { id: string; code: string; name: string; phase: ProjectPhase };
+  /** `status` lets the web app hide every TechPack action once the Project
+   * is `CANCELLED` (ADR 0018, D1) - `assertProjectActive` already blocks
+   * each of them server-side; this is purely so the control isn't offered
+   * at all, rather than failing with a 409 it can't act on. */
+  project: { id: string; code: string; name: string; phase: ProjectPhase; status: ProjectStatus };
   phase: ProjectPhase;
   createdById: string;
   createdBy: UserSummary;

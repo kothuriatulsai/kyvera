@@ -32,6 +32,10 @@ const MERCHANDISER_PASSWORD = process.env.E2E_MERCHANDISER_PASSWORD ?? 'kyvera-d
 // Work but not act on it) rather than ADR 0013's "not a member at all".
 const MERCHANDISER2_EMAIL = process.env.E2E_MERCHANDISER2_EMAIL ?? 'merchandiser2@kyvera.dev'
 const MERCHANDISER2_PASSWORD = process.env.E2E_MERCHANDISER2_PASSWORD ?? 'kyvera-dev-password'
+// D1 (ADR 0018)'s own smoke test - Project reopen and the Users page are
+// both ADMIN-only.
+const ADMIN_EMAIL = process.env.E2E_ADMIN_EMAIL ?? 'admin@kyvera.dev'
+const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? 'kyvera-dev-password'
 
 async function logIn(page: Page, email: string, password: string) {
   await page.getByLabel('Email').fill(email)
@@ -384,4 +388,136 @@ test('Stage 3->5 happy path: Tech Pack through to a completed Proto Work, with a
   await expect(page.getByLabel('Add an update')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Mark complete' })).toHaveCount(0)
   await expect(page.getByRole('heading', { name: 'Reassign merchandiser' })).toHaveCount(0)
+})
+
+test('D1 (ADR 0018): Project cancel/reopen, cancel blocked by an unconfirmed Proto Request, and fresh-record deletes', async ({
+  page,
+}) => {
+  test.setTimeout(120_000) // many login/role switches, same reasoning as the Stage 3->5 test.
+
+  // --- Cancel an empty Project (zero Tech Packs) - PMO cancels, PMO has no
+  // Reopen button (ADMIN only, a correction/override not a routine
+  // planning action), ADMIN reopens it. ---
+  await page.goto('/')
+  await logIn(page, EMAIL, PASSWORD)
+
+  const emptyProjectName = `D1 Cancel Smoke ${Date.now()}`
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.getByLabel('Name').fill(emptyProjectName)
+  await page.getByLabel('Product').fill('Widget')
+  await page.getByRole('button', { name: 'Create project' }).click()
+  await expect(page.getByRole('heading', { name: emptyProjectName })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Cancel project' }).click()
+  await page.getByRole('dialog').getByLabel('Reason').fill('No longer needed')
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel project' }).click()
+  await expect(page.getByText(/Cancelled by Priya PMO/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Reopen project' })).toHaveCount(0)
+
+  await logOut(page)
+  await logIn(page, ADMIN_EMAIL, ADMIN_PASSWORD)
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.locator('tr', { hasText: emptyProjectName }).getByRole('link').first().click()
+  await page.getByRole('button', { name: 'Reopen project' }).click()
+  await page.getByRole('dialog').getByLabel('Reason').fill('Back on track')
+  await page.getByRole('dialog').getByRole('button', { name: 'Reopen project' }).click()
+  await expect(page.locator('dt:text-is("Status") + dd')).toContainText('Active')
+
+  // --- Delete a brand-new user, while still ADMIN. ---
+  await page.getByRole('link', { name: 'Users' }).click()
+  const newUserEmail = `d1-smoke-user-${Date.now()}@kyvera.dev`
+  await page.getByLabel('Name', { exact: true }).fill('D1 Smoke User')
+  await page.getByLabel('Email').fill(newUserEmail)
+  await page.getByRole('button', { name: 'Create user' }).click()
+  await expect(page.getByText('D1 Smoke User')).toBeVisible()
+  await page.getByRole('button', { name: 'Done' }).click()
+
+  const newUserRow = page.locator('tr', { hasText: 'D1 Smoke User' })
+  await newUserRow.getByRole('button', { name: 'Delete' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
+  await expect(page.getByText('D1 Smoke User')).toHaveCount(0)
+
+  await logOut(page)
+
+  // --- A Project with an unconfirmed Proto Request: a remark gets deleted
+  // along the way too (fresh, before anything's happened on the version -
+  // once Engineering confirms it, a new remark could still be posted but
+  // never deleted, ADR 0018's own review-history rule). ---
+  await logIn(page, EMAIL, PASSWORD)
+  const blockedProjectName = `D1 Blocked Smoke ${Date.now()}`
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.getByLabel('Name').fill(blockedProjectName)
+  await page.getByLabel('Product').fill('Widget')
+  await page.getByRole('button', { name: 'Create project' }).click()
+  await expect(page.getByRole('heading', { name: blockedProjectName })).toBeVisible()
+  await addProjectMember(page, 'Deepa Designer (product_designer)')
+  await addProjectMember(page, 'Emre Engineering (engineering)')
+
+  // --- A fresh, unused Manufacturer - created then deleted, while still PMO. ---
+  const manufacturerName = `D1 Smoke Fab ${Date.now()}`
+  await page.getByRole('link', { name: 'Manufacturers' }).click()
+  await page.getByLabel('Name', { exact: true }).fill(manufacturerName)
+  await page.getByRole('button', { name: 'Create manufacturer' }).click()
+  await expect(page.getByText(manufacturerName)).toBeVisible()
+  const manufacturerRow = page.locator('tr', { hasText: manufacturerName })
+  await manufacturerRow.getByRole('button', { name: 'Delete' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
+  await expect(page.getByText(manufacturerName)).toHaveCount(0)
+
+  await logOut(page)
+
+  await logIn(page, DESIGNER_EMAIL, DESIGNER_PASSWORD)
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.locator('tr', { hasText: blockedProjectName }).getByRole('link').first().click()
+  await page.getByLabel('Files').setInputFiles({
+    name: 'spec.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('tech pack spec bytes'),
+  })
+  await page.getByRole('button', { name: 'Create tech pack' }).click()
+  const blockedTechPackCode = await waitForHeadingCode(page, 'TP-')
+
+  await logOut(page)
+
+  await logIn(page, ENGINEERING_EMAIL, ENGINEERING_PASSWORD)
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.locator('tr', { hasText: blockedProjectName }).getByRole('link').first().click()
+  await page.getByRole('link', { name: blockedTechPackCode }).click()
+
+  await page.getByLabel('Add a remark').fill('needs a tweak')
+  await page.getByRole('button', { name: 'Post remark' }).click()
+  await expect(page.getByText('needs a tweak')).toBeVisible()
+  await page.getByRole('button', { name: 'Delete' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
+  await expect(page.getByText(/^Remark deleted by Emre Engineering/)).toBeVisible()
+
+  await page.getByRole('button', { name: 'Confirm v1' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirm' }).click()
+  await expect(page.getByText(/Confirmed by Emre Engineering/)).toBeVisible()
+
+  await logOut(page)
+
+  await logIn(page, MANAGEMENT_EMAIL, MANAGEMENT_PASSWORD)
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.locator('tr', { hasText: blockedProjectName }).getByRole('link').first().click()
+  await page.getByRole('link', { name: blockedTechPackCode }).click()
+  await page.getByRole('radio', { name: 'Approved' }).click()
+  await page.getByRole('button', { name: 'Approve' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Approve' }).click()
+  await page.getByRole('link', { name: /^View PR-/ }).click()
+  const blockedProtoRequestCode = await waitForHeadingCode(page, 'PR-')
+
+  await logOut(page)
+
+  // PMO tries to cancel the Project - refused, naming the unconfirmed Proto
+  // Request, and the Project is still Active.
+  await logIn(page, EMAIL, PASSWORD)
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.locator('tr', { hasText: blockedProjectName }).getByRole('link').first().click()
+  await page.getByRole('button', { name: 'Cancel project' }).click()
+  await page.getByRole('dialog').getByLabel('Reason').fill('Trying anyway')
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel project' }).click()
+  await expect(page.getByRole('alert')).toContainText(blockedProtoRequestCode)
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(page.locator('dt:text-is("Status") + dd')).toContainText('Active')
 })
