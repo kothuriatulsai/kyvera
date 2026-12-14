@@ -6,6 +6,7 @@ import * as projectRepository from "../repositories/projectRepository";
 import { prisma } from "../repositories/prismaClient";
 import * as notificationService from "./notificationService";
 import { attachmentStorage, isAllowedAttachmentExtension, MAX_ATTACHMENT_SIZE_BYTES } from "./storage";
+import { isRemarkDeletableBy } from "./techPackReviewService";
 import type { Actor } from "./tokenService";
 import * as visibility from "./visibility";
 import { ConflictError, NotFoundError, ValidationError } from "./errors";
@@ -279,6 +280,17 @@ export async function getTechPack(actor: Actor, id: string) {
   const versions = await Promise.all(
     shaped.versions.map(async (version) => ({
       ...version,
+      // ADR 0018 (D1): per-remark `canDelete`, same computation
+      // `listTechPackRemarks` uses - without this, `GET /tech-packs/:id`
+      // (what the web app actually reads) always came back with every
+      // remark's `canDelete` simply missing, so the per-remark Delete
+      // button could never appear at all, regardless of role/timing/window.
+      remarks: await Promise.all(
+        version.remarks.map(async (remark) => ({
+          ...remark,
+          canDelete: await isRemarkDeletableBy(actor, remark, techPack, id, version.versionNumber),
+        })),
+      ),
       canDelete: await techPackVersionRepository.isDeletable({
         id: version.id,
         techPackId: id,

@@ -9,8 +9,12 @@ const versionInclude = {
     include: { uploadedBy: { select: safeUserSelect } },
     orderBy: { uploadedAt: "asc" },
   },
+  // ADR 0018 (D1): `deletedBy` must be included too - without it, `GET
+  // /tech-packs/:id` (what the web app reads) rendered "Remark deleted by
+  // on <date>" with the actor's name silently missing, the same gap
+  // `cancelledBy` had on Project before this ADR's own fix for that.
   remarks: {
-    include: { author: { select: safeUserSelect } },
+    include: { author: { select: safeUserSelect }, deletedBy: { select: safeUserSelect } },
     orderBy: { createdAt: "asc" },
   },
   confirmation: { include: { confirmedBy: { select: safeUserSelect } } },
@@ -18,7 +22,10 @@ const versionInclude = {
 } satisfies Prisma.TechPackVersionInclude;
 
 const detailInclude = {
-  project: { select: { id: true, code: true, name: true, phase: true } },
+  // ADR 0018 (D1): `status` lets the web app hide every TechPack action
+  // once the Project is CANCELLED - see the shared-types doc comment on
+  // `TechPackDetail.project`.
+  project: { select: { id: true, code: true, name: true, phase: true, status: true } },
   createdBy: { select: safeUserSelect },
   voidedBy: { select: safeUserSelect },
   supersedes: { select: { id: true, code: true } },

@@ -5,6 +5,12 @@ import { safeUserSelect } from "./selects";
 
 const include = {
   createdBy: { select: safeUserSelect },
+  // ADR 0018 (D1): without this, every Project response was silently
+  // missing `cancelledBy` (the JSON key just never appeared at all) even
+  // though `cancel()` below connects it on write - found by actually
+  // looking at the rendered "Cancelled by X on Y" notice, which read
+  // "Cancelled by on Y" with the name missing entirely.
+  cancelledBy: { select: safeUserSelect },
 } satisfies Prisma.ProjectInclude;
 
 export function findMany(where: Prisma.ProjectWhereInput = {}, db: Db = prisma) {
@@ -157,8 +163,18 @@ export function reopen(id: string, db: Db = prisma) {
 // that always exist otherwise (the creator's own membership, ADR 0013) in
 // the same transaction, since those aren't real history for this purpose.
 export function removeWithMembership(id: string, tx: Prisma.TransactionClient) {
-  return tx.projectMemberHistory
+  // ADR 0018 (D1): `ProjectStatusHistory` (the cancel/reopen log) is
+  // bookkeeping too, same as ProjectMember/ProjectMemberHistory - a
+  // Project that was ever cancelled and reopened, then reached zero
+  // TechPacks some other way, must still be deletable. Found by actually
+  // running the Cancel -> Reopen -> Delete flow end to end (ADR 0018's own
+  // "no scratch scripts, but do take this seriously" screenshot check) -
+  // this FK was silently blocking a delete the ADR's own rule says should
+  // succeed, surfacing the generic "has history" message for the wrong
+  // reason.
+  return tx.projectStatusHistory
     .deleteMany({ where: { projectId: id } })
+    .then(() => tx.projectMemberHistory.deleteMany({ where: { projectId: id } }))
     .then(() => tx.projectMember.deleteMany({ where: { projectId: id } }))
     .then(() => tx.project.delete({ where: { id } }));
 }

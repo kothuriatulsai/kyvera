@@ -186,7 +186,7 @@ type RemarkLike = {
 // voided (matches `canRemark`'s own gate) or once already deleted. No ADMIN
 // exemption (ADR 0009's reasoning extended) - an author who happens to be
 // ADMIN is treated exactly like any other author, nothing more.
-async function isRemarkDeletableBy(
+export async function isRemarkDeletableBy(
   actor: Actor,
   remark: RemarkLike,
   techPack: { voidedAt: Date | null },
