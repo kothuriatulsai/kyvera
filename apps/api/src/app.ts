@@ -4,7 +4,7 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import { Prisma } from "@prisma/client";
 import { getAllowedOrigins } from "./config";
 import { routes } from "./routes";
-import { AppError } from "./services/errors";
+import { AppError, ConflictError } from "./services/errors";
 
 export function createApp(): Express {
   const app = express();
@@ -54,7 +54,12 @@ export function createApp(): Express {
       if (err.statusCode === 401) {
         res.set("WWW-Authenticate", "Bearer");
       }
-      res.status(err.statusCode).json({ error: err.message });
+      // ADR 0019 (N8): a blocked-action 409 can carry structured detail
+      // (which Projects/Proto Works it's naming) alongside the plain
+      // message - additive, so every existing caller that only reads
+      // `error` keeps working unchanged.
+      const details = err instanceof ConflictError ? err.details : undefined;
+      res.status(err.statusCode).json({ error: err.message, ...details });
       return;
     }
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {

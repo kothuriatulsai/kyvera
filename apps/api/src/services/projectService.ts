@@ -166,7 +166,7 @@ export async function addMember(actor: Actor, projectId: string, targetUserId: s
 // reassign the Proto Work first; the old assignment stays in
 // ProtoWorkDeliveryConfirmation/the audit trail either way - reassigning
 // doesn't erase who did it before.
-async function assertNotResponsibleForUnfinishedWork(projectId: string, targetUserId: string) {
+export async function assertNotResponsibleForUnfinishedWork(projectId: string, targetUserId: string) {
   const assigned = await protoWorkRepository.findManyAssignedTo(targetUserId, [projectId]);
   if (assigned.length === 0) return;
 
@@ -174,32 +174,54 @@ async function assertNotResponsibleForUnfinishedWork(projectId: string, targetUs
   throw new ConflictError(
     `Cannot remove this member - they are still the assigned Merchandiser on an uncompleted Proto Work ` +
       `(${codes}). Reassign it to someone else first.`,
+    { protoWorks: assigned.map((pw) => ({ id: pw.id, code: pw.code })) },
   );
 }
 
-// ADR 0017: the last active PMO member of a Project can't be removed from
-// *its membership* - by anyone, including themselves or an ADMIN - mirroring
-// ADR 0011 point 4's own "can't leave zero active admins" invariant, which
-// likewise doesn't exempt ADMIN. Another PMO must be added first. Narrower
-// than (and built ahead of, same as N7 was) the system-wide deactivate/
-// role-change version of this rule, which N8 (#40) delivers.
-//
-// Takes `tx`, not the bare `prisma` client, and must run after `removeMember`
-// locks the Project row - found in code review: without that lock, two
-// concurrent removals of two *different* PMOs on the same two-PMO Project
-// could both read "2 active PMOs" before either DELETE commits, and both
-// proceed, leaving zero. The lock serializes the two transactions so the
-// second one's count is re-read after the first's removal has landed.
-async function assertNotLastPmo(tx: Prisma.TransactionClient, projectId: string, targetUserId: string) {
-  const target = await userRepository.findSafeById(targetUserId, tx);
-  if (!target || target.role !== "PMO" || !target.isActive) return;
+// ADR 0019 (N8): generalizes ADR 0017's own `assertNotLastPmo` - PMO
+// (unconditionally needed, row 2), PRODUCT_DESIGNER (row 3) and ENGINEERING
+// (row 4) each get the same "last active member of this role on this
+// Project" check, differing only in whether the role is unconditionally
+// needed (PMO) or needed only while a matching Tech Pack condition holds
+// (Product Designer/Engineering - see techPackRepository's own
+// `hasUnapprovedActiveTechPack`/`hasUnconfirmedLatestVersion`).
+const ROLE_STILL_NEEDED: Partial<
+  Record<UserRole, (projectId: string, tx: Prisma.TransactionClient) => Promise<boolean>>
+> = {
+  PRODUCT_DESIGNER: (projectId, tx) => techPackRepository.hasUnapprovedActiveTechPack(projectId, tx),
+  ENGINEERING: (projectId, tx) => techPackRepository.hasUnconfirmedLatestVersion(projectId, tx),
+};
 
-  const activePmoIds = await projectMemberRepository.findUserIdsByProjectAndRole(projectId, "PMO", tx);
-  if (activePmoIds.length <= 1) {
-    throw new ConflictError(
-      "Cannot remove this member - they are the only active PMO on this Project. Add another PMO first.",
-    );
+// Takes `tx`, not the bare `prisma` client, and must run after `removeMember`
+// locks the Project row - found in code review (ADR 0017): without that
+// lock, two concurrent removals of two *different* members of the same role
+// on the same two-member Project could both read "2 active" before either
+// DELETE commits, and both proceed, leaving zero. The lock serializes the
+// two transactions so the second one's count is re-read after the first's
+// removal has landed.
+async function assertNotLastActiveRoleMemberInProject(
+  tx: Prisma.TransactionClient,
+  projectId: string,
+  targetUserId: string,
+  project: { code: string; name: string } | null,
+) {
+  const target = await userRepository.findSafeById(targetUserId, tx);
+  if (!target || !target.isActive) return;
+  if (target.role !== "PMO" && !(target.role in ROLE_STILL_NEEDED)) return;
+
+  const activeIds = await projectMemberRepository.findUserIdsByProjectAndRole(projectId, target.role, tx);
+  if (activeIds.length > 1) return;
+
+  if (target.role !== "PMO") {
+    const stillNeeded = await ROLE_STILL_NEEDED[target.role]!(projectId, tx);
+    if (!stillNeeded) return;
   }
+
+  throw new ConflictError(
+    `Cannot remove this member - they are the only active ${target.role} on this Project. ` +
+      `Add another ${target.role} first.`,
+    project ? { projects: [{ id: projectId, code: project.code, name: project.name }] } : undefined,
+  );
 }
 
 export async function removeMember(actor: Actor, projectId: string, targetUserId: string) {
@@ -218,7 +240,7 @@ export async function removeMember(actor: Actor, projectId: string, targetUserId
     // Serializes concurrent removals on this same Project - same
     // lock-then-recheck pattern techPackService.createTechPack already uses.
     await projectRepository.lockById(projectId, tx);
-    await assertNotLastPmo(tx, projectId, targetUserId);
+    await assertNotLastActiveRoleMemberInProject(tx, projectId, targetUserId, project);
 
     await projectMemberRepository.remove(projectId, targetUserId, tx);
     await projectMemberRepository.createHistoryEntry(

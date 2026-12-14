@@ -57,6 +57,11 @@ async function cleanupSopFixturesOrThrow(opts: {
   await prisma.protoWorkDeliveryConfirmation.deleteMany({
     where: { protoWork: { protoRequest: { techPackVersion: { techPackId: { in: techPackIds } } } } },
   });
+  // ADR 0019 (N8): written on every real assignment too, not just a forced
+  // deactivation's reset - has to go before the ProtoWork it points at.
+  await prisma.protoWorkAssignmentHistory.deleteMany({
+    where: { protoWork: { protoRequest: { techPackVersion: { techPackId: { in: techPackIds } } } } },
+  });
   await prisma.protoWork.deleteMany({
     where: { protoRequest: { techPackVersion: { techPackId: { in: techPackIds } } } },
   });

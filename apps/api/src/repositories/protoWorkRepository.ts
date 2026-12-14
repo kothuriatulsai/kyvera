@@ -72,6 +72,20 @@ export function assign(
   });
 }
 
+// ADR 0019 (N8): a forced deactivation's own "undo the assignment" - puts
+// the row back in exactly the state a never-assigned Proto Work is in, so
+// every existing mechanism (the ASSIGN_MERCHANDISER task, the Work Queue's
+// own QUEUED tab) picks it back up with no further code. The caller writes
+// the paired `ProtoWorkAssignmentHistory` row separately, in the same
+// transaction, so the assignment itself isn't lost even though these
+// current-state columns are.
+export function resetToQueued(id: string, db: Db = prisma) {
+  return db.protoWork.update({
+    where: { id },
+    data: { assignedMerchandiserId: null, assignedAt: null, assignedById: null, status: "QUEUED" },
+  });
+}
+
 // Step 22: a (re)confirmed delivery date becomes the new current state - the
 // caller also appends a ProtoWorkDeliveryConfirmation history row in the
 // same transaction (protoWorkDeliveryConfirmationRepository.create).

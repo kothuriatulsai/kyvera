@@ -72,6 +72,13 @@ export async function createTestUser(
 export async function cleanupTestUsers() {
   try {
     await prisma.notification.deleteMany({ where: { recipientId: { in: createdUserIds } } });
+    // ADR 0019 (N8): a `ForcedDeactivation` row isn't tied to any
+    // Project/TechPack/ProtoWork chain (unlike `ProtoWorkAssignmentHistory`,
+    // cleaned up in `cleanupSopFixtures`) - it's purely user-to-user, so it
+    // has to be cleared here, by id, same as `Notification` above.
+    await prisma.forcedDeactivation.deleteMany({
+      where: { OR: [{ userId: { in: createdUserIds } }, { deactivatedById: { in: createdUserIds } }] },
+    });
     await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
   } catch (err) {
     // Loud, not silent (CLAUDE.md): a failed cleanup must fail the run, not
