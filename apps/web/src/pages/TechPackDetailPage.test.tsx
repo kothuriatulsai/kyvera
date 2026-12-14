@@ -15,7 +15,7 @@ import { route, stubApi } from '../test/mockApi'
 import { renderApp } from '../test/renderApp'
 
 const TECH_PACK = '/tech-packs/tp1'
-const PROJECT = { id: 'p1', code: 'PRJ-000001', name: 'Solar Lantern Proto', phase: 'PROTO' as const }
+const PROJECT = { id: 'p1', code: 'PRJ-000001', name: 'Solar Lantern Proto', phase: 'PROTO' as const, status: 'ACTIVE' as const }
 
 function version(overrides: Partial<TechPackVersion> = {}): TechPackVersion {
   return {
@@ -247,6 +247,260 @@ describe('remarks', () => {
 
     await screen.findByText(/Voided/)
     expect(screen.queryByLabelText('Add a remark')).toBeNull()
+  })
+
+  // ADR 0018 (D1): a quick "oops, fix my typo" undo - author-only, within a
+  // 15-minute window, nothing happened on the version since. `canDelete` is
+  // already computed per-actor server-side; the UI only ever renders it.
+  it('offers Delete only for a remark the API marked canDelete, and renders a placeholder once deleted', async () => {
+    const deletable = {
+      id: 'r1',
+      techPackVersionId: 'v1',
+      authorId: engineeringUser.id,
+      author: engineeringUser,
+      body: 'Please check the BOM',
+      createdAt: '2026-09-03T00:00:00.000Z',
+      deletedAt: null,
+      deletedById: null,
+      deletedBy: null,
+      canDelete: true,
+    }
+    const notDeletable = {
+      id: 'r2',
+      techPackVersionId: 'v1',
+      authorId: productDesignerUser.id,
+      author: productDesignerUser,
+      body: "Someone else's remark",
+      createdAt: '2026-09-03T00:01:00.000Z',
+      deletedAt: null,
+      deletedById: null,
+      deletedBy: null,
+      canDelete: false,
+    }
+    let current = techPack({ versions: [version({ remarks: [deletable, notDeletable] })] })
+    const api = stubApi([
+      { method: 'GET', path: TECH_PACK, respond: () => ({ body: current }) },
+      {
+        method: 'DELETE',
+        path: '/tech-packs/tp1/versions/1/remarks/r1',
+        respond: () => {
+          current = techPack({
+            versions: [
+              version({
+                remarks: [
+                  {
+                    ...deletable,
+                    body: '',
+                    deletedAt: '2026-09-03T00:05:00.000Z',
+                    deletedById: engineeringUser.id,
+                    deletedBy: engineeringUser,
+                    canDelete: false,
+                  },
+                  notDeletable,
+                ],
+              }),
+            ],
+          })
+          return { body: current }
+        },
+      },
+    ])
+    renderApp(TECH_PACK, { session: engineeringSession })
+
+    await screen.findByText('Please check the BOM')
+    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' })
+    expect(deleteButtons).toHaveLength(1)
+
+    fireEvent.click(deleteButtons[0])
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    await screen.findByText(/Remark deleted by Emre Engineering/)
+    expect(api.calls.some((c) => c.path === '/tech-packs/tp1/versions/1/remarks/r1' && c.method === 'DELETE')).toBe(
+      true,
+    )
+    expect(screen.queryByText('Please check the BOM')).toBeNull()
+  })
+
+  it('hides Delete on a remark the Project being CANCELLED has frozen, even if the API still marks it canDelete', async () => {
+    stubTechPack(
+      techPack({
+        project: { ...PROJECT, status: 'CANCELLED' },
+        versions: [
+          version({
+            remarks: [
+              {
+                id: 'r1',
+                techPackVersionId: 'v1',
+                authorId: engineeringUser.id,
+                author: engineeringUser,
+                body: 'Please check the BOM',
+                createdAt: '2026-09-03T00:00:00.000Z',
+                deletedAt: null,
+                deletedById: null,
+                deletedBy: null,
+                canDelete: true,
+              },
+            ],
+          }),
+        ],
+      }),
+    )
+    renderApp(TECH_PACK, { session: engineeringSession })
+
+    await screen.findByText('Please check the BOM')
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+  })
+})
+
+describe('Version delete (ADR 0018, D1)', () => {
+  it.each(['PRODUCT_DESIGNER', 'ADMIN'] as UserRole[])(
+    'offers Delete version to %s only when the API marked it canDelete',
+    async (role) => {
+      const byRole = Object.fromEntries(ALL_SESSIONS.map((s) => [s.user.role, s])) as Record<
+        UserRole,
+        (typeof ALL_SESSIONS)[number]
+      >
+      stubTechPack(techPack({ versions: [version({ canDelete: true })] }))
+      renderApp(TECH_PACK, { session: byRole[role] })
+
+      await screen.findByRole('button', { name: 'Delete version' })
+    },
+  )
+
+  it('hides Delete version once the API says it is not deletable', async () => {
+    stubTechPack(techPack({ versions: [version({ canDelete: false })] }))
+    renderApp(TECH_PACK, { session: productDesignerSession })
+
+    await screen.findByText('v1')
+    expect(screen.queryByRole('button', { name: 'Delete version' })).toBeNull()
+  })
+
+  it('deletes and reloads', async () => {
+    let current = techPack({ versions: [version({ canDelete: true })] })
+    const api = stubApi([
+      { method: 'GET', path: TECH_PACK, respond: () => ({ body: current }) },
+      {
+        method: 'DELETE',
+        path: '/tech-packs/tp1/versions/1',
+        respond: () => {
+          current = techPack({ versions: [] })
+          return { status: 204 }
+        },
+      },
+    ])
+    renderApp(TECH_PACK, { session: productDesignerSession })
+    await screen.findByRole('button', { name: 'Delete version' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete version' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    await screen.findByText('No versions yet.')
+    expect(api.calls.some((c) => c.path === '/tech-packs/tp1/versions/1' && c.method === 'DELETE')).toBe(true)
+  })
+
+  it('hides Delete version once the Project is CANCELLED, even if the API still marks it canDelete', async () => {
+    stubTechPack(
+      techPack({ project: { ...PROJECT, status: 'CANCELLED' }, versions: [version({ canDelete: true })] }),
+    )
+    renderApp(TECH_PACK, { session: productDesignerSession })
+
+    await screen.findByText('v1')
+    expect(screen.queryByRole('button', { name: 'Delete version' })).toBeNull()
+  })
+})
+
+describe('TechPack cancel/delete (ADR 0018, D1)', () => {
+  it.each(['PRODUCT_DESIGNER', 'ADMIN'] as UserRole[])('offers Cancel tech pack to %s', async (role) => {
+    const byRole = Object.fromEntries(ALL_SESSIONS.map((s) => [s.user.role, s])) as Record<
+      UserRole,
+      (typeof ALL_SESSIONS)[number]
+    >
+    stubTechPack(techPack())
+    renderApp(TECH_PACK, { session: byRole[role] })
+
+    await screen.findByRole('button', { name: 'Cancel tech pack' })
+  })
+
+  it('hides Cancel tech pack from a role that may not act', async () => {
+    stubTechPack(techPack())
+    renderApp(TECH_PACK, { session: engineeringSession })
+
+    await screen.findByRole('heading', { name: 'TP-000001' })
+    expect(screen.queryByRole('button', { name: 'Cancel tech pack' })).toBeNull()
+  })
+
+  it('cancels with a reason and reloads, showing the voided notice', async () => {
+    const api = stubTechPack(techPack(), [
+      route('POST', '/tech-packs/tp1/cancel', {
+        body: techPack({ voidedAt: '2026-09-10T00:00:00.000Z', voidReason: 'wrong direction' }),
+      }),
+    ])
+    renderApp(TECH_PACK, { session: productDesignerSession })
+    await screen.findByRole('button', { name: 'Cancel tech pack' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel tech pack' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'wrong direction' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel tech pack' }))
+
+    await screen.findByText(/wrong direction/)
+    const call = api.calls.find((c) => c.path === '/tech-packs/tp1/cancel' && c.method === 'POST')
+    expect(call?.body).toEqual({ reason: 'wrong direction' })
+  })
+
+  it('offers Delete tech pack only when the API marked it canDelete', async () => {
+    stubTechPack(techPack({ canDelete: true }))
+    renderApp(TECH_PACK, { session: productDesignerSession })
+
+    await screen.findByRole('button', { name: 'Delete tech pack' })
+  })
+
+  it('hides Delete tech pack once the API says it is not deletable', async () => {
+    stubTechPack(techPack({ canDelete: false }))
+    renderApp(TECH_PACK, { session: productDesignerSession })
+
+    await screen.findByRole('heading', { name: 'TP-000001' })
+    expect(screen.queryByRole('button', { name: 'Delete tech pack' })).toBeNull()
+  })
+
+  it('deletes and navigates back to the Project', async () => {
+    const fullProject = {
+      id: 'p1',
+      code: 'PRJ-000001',
+      name: 'Solar Lantern Proto',
+      productName: 'Solar Lantern',
+      productCategory: null,
+      phase: 'PROTO' as const,
+      status: 'ACTIVE' as const,
+      protoCompletedAt: null,
+      completedAt: null,
+      createdById: productDesignerUser.id,
+      createdBy: productDesignerUser,
+      createdAt: '2026-09-01T00:00:00.000Z',
+      cancelReason: null,
+      cancelledById: null,
+      cancelledBy: null,
+      cancelledAt: null,
+      canDelete: false,
+    }
+    stubApi([
+      route('GET', TECH_PACK, { body: techPack({ canDelete: true }) }),
+      route('DELETE', TECH_PACK, { status: 204 }),
+      route('GET', '/projects/p1', { body: fullProject }),
+      route('GET', /^\/tech-packs$/, { body: [] }),
+      route('GET', /^\/proto-requests$/, { body: [] }),
+      route('GET', '/projects/p1/members', { body: [] }),
+    ])
+    renderApp(TECH_PACK, { session: productDesignerSession })
+    await screen.findByRole('button', { name: 'Delete tech pack' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete tech pack' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    await screen.findByText('No tech packs yet.')
   })
 })
 
@@ -729,6 +983,30 @@ describe('a voided TechPack is read-only', () => {
       expect(screen.queryByLabelText('Add a remark')).toBeNull()
     },
   )
+})
+
+describe('a CANCELLED Project freezes its TechPack too (ADR 0018, D1)', () => {
+  it('hides every action control and the remark form, even for a role that could otherwise act', async () => {
+    stubTechPack(
+      techPack({
+        project: { ...PROJECT, status: 'CANCELLED' },
+        versions: [version({ versionNumber: 1 })],
+      }),
+    )
+    renderApp(TECH_PACK, { session: engineeringSession })
+
+    await screen.findByText('TP-000001')
+    expect(screen.queryByRole('heading', { name: 'Actions' })).toBeNull()
+    expect(screen.queryByLabelText('Add a remark')).toBeNull()
+  })
+
+  it('does not show the voided notice - cancelling the Project is not the same as voiding the TechPack', async () => {
+    stubTechPack(techPack({ project: { ...PROJECT, status: 'CANCELLED' } }))
+    renderApp(TECH_PACK, { session: adminSession })
+
+    await screen.findByText('TP-000001')
+    expect(screen.queryByText(/Voided/)).toBeNull()
+  })
 })
 
 describe('no SOP actions anywhere for roles with none', () => {

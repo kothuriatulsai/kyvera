@@ -1,5 +1,6 @@
 import type {
   AddTechPackRemarkRequest,
+  CancelTechPackRequest,
   DecideTechPackVersionRequest,
   DecideTechPackVersionResponse,
   TechPackConfirmation,
@@ -7,7 +8,7 @@ import type {
   TechPackListItem,
   TechPackRemark,
 } from '@kyvera/shared-types'
-import { apiGet, apiPost, apiPostMultipart } from './client'
+import { apiDelete, apiGet, apiPost, apiPostMultipart } from './client'
 
 const enc = encodeURIComponent
 
@@ -60,3 +61,14 @@ export const decideTechPackVersion = (
     `/tech-packs/${enc(techPackId)}/versions/${versionNumber}/decision`,
     body,
   )
+
+export const cancelTechPack = (techPackId: string, body: CancelTechPackRequest) =>
+  apiPost<TechPackDetail>(`/tech-packs/${enc(techPackId)}/cancel`, body)
+
+export const deleteTechPack = (techPackId: string) => apiDelete(`/tech-packs/${enc(techPackId)}`)
+
+export const deleteTechPackVersion = (techPackId: string, versionNumber: number) =>
+  apiDelete(`/tech-packs/${enc(techPackId)}/versions/${versionNumber}`)
+
+export const deleteTechPackRemark = (techPackId: string, versionNumber: number, remarkId: string) =>
+  apiDelete<TechPackRemark>(`/tech-packs/${enc(techPackId)}/versions/${versionNumber}/remarks/${enc(remarkId)}`)
