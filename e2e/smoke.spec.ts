@@ -556,7 +556,13 @@ test('N8 (ADR 0019): deactivation is blocked by default, "Deactivate anyway" sho
   // browser's accname implementation; every other call site here logs in
   // as PMO, where that picker never renders at all.
   await page.getByLabel('Product', { exact: true }).fill('Widget')
-  await page.getByLabel('Initial PMO').selectOption({ label: pmoName })
+  const initialPmoPicker = page.getByLabel('Initial PMO')
+  await initialPmoPicker.selectOption({ label: pmoName })
+  // The picker's own fetch can still be in flight when selectOption runs;
+  // wait for the selection to actually land in state (button-enabled is the
+  // same `pmoUserId !== ''` check) rather than clicking straight away and
+  // getting a 30s "element is not enabled" timeout with no clue why.
+  await expect(initialPmoPicker).not.toHaveValue('')
   await page.getByRole('button', { name: 'Create project' }).click()
   await expect(page.getByRole('heading', { name: projectName })).toBeVisible()
   const projectCode = (await page.locator('dt:text-is("Code") + dd').innerText()).trim()

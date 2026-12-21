@@ -9,8 +9,14 @@ export default defineConfig({
   timeout: 30_000,
   fullyParallel: false,
   retries: 0,
+  // So a CI failure leaves something in e2e/playwright-report/ for the
+  // "Upload Playwright report" workflow step to actually find - the default
+  // reporter never writes to disk, so that step previously uploaded nothing.
+  reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]],
   use: {
     baseURL: process.env.E2E_BASE_URL ?? 'http://localhost:4173',
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
 })
