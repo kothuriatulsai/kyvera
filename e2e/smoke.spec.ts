@@ -550,7 +550,12 @@ test('N8 (ADR 0019): deactivation is blocked by default, "Deactivate anyway" sho
   const projectName = `N8 Smoke ${Date.now()}`
   await page.getByRole('link', { name: /^Projects$/ }).click()
   await page.getByLabel('Name').fill(projectName)
-  await page.getByLabel('Product').fill('Widget')
+  // exact: true - ADMIN's "Initial PMO" <select> (rendered only for this
+  // actor) picks up its own <option> text as part of its computed
+  // accessible name, which can substring-match 'Product' depending on the
+  // browser's accname implementation; every other call site here logs in
+  // as PMO, where that picker never renders at all.
+  await page.getByLabel('Product', { exact: true }).fill('Widget')
   await page.getByLabel('Initial PMO').selectOption({ label: pmoName })
   await page.getByRole('button', { name: 'Create project' }).click()
   await expect(page.getByRole('heading', { name: projectName })).toBeVisible()
