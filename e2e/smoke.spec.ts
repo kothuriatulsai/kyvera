@@ -549,6 +549,14 @@ test('N8 (ADR 0019): deactivation is blocked by default, "Deactivate anyway" sho
   // having to log in as them.
   const projectName = `N8 Smoke ${Date.now()}`
   await page.getByRole('link', { name: /^Projects$/ }).click()
+  // This is the one call site that arrives here straight from the Users
+  // page, which has its own "Name" field (NewUserForm) - without waiting
+  // for the new page to actually land, `getByLabel('Name').fill(...)` can
+  // hit that stale, just-emptied field mid-navigation instead of this
+  // page's own, leaving the real one blank and the submit button stuck
+  // disabled. Every other project-creation call site in this file arrives
+  // here directly, so it never collides with another "Name" field.
+  await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible()
   await page.getByLabel('Name').fill(projectName)
   // exact: true - ADMIN's "Initial PMO" <select> (rendered only for this
   // actor) picks up its own <option> text as part of its computed
