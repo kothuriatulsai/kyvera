@@ -45,7 +45,10 @@ export function MyTasksPage() {
                 <li key={`${task.link}-${index}`}>
                   {task.overdue && <span className="badge badge-overdue">Overdue</span>}{' '}
                   <Link to={task.link}>{task.message}</Link>
-                  <span className="muted"> ({task.projectCode})</span>
+                  {/* ADR 0019 (N8): projectCode is absent only for
+                      MANAGEMENT_UNAVAILABLE - a system-wide condition with
+                      no single Project to name. */}
+                  {task.projectCode && <span className="muted"> ({task.projectCode})</span>}
                 </li>
               ))}
             </ul>

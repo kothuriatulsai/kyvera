@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { USER_ROLES, type ProjectMembership, type UserRole, type UserSummary } from '@kyvera/shared-types'
 import { ApiError } from '../api/client'
 import {
@@ -41,9 +42,27 @@ export function UserRow({ user, onChanged }: UserRowProps) {
     setPendingRole(user.role)
   }
 
+  // ADR 0019 (N8): see `handleConfirmRoleChange`'s own comment.
+  const [blockedRoleChangeProjects, setBlockedRoleChangeProjects] = useState<
+    { id: string; code: string; name: string }[] | null
+  >(null)
+
   const [confirmingReset, setConfirmingReset] = useState(false)
   const [passwordReveal, setPasswordReveal] = useState<{ email: string; temporaryPassword: string } | null>(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+
+  const [confirmingDeactivate, setConfirmingDeactivate] = useState(false)
+  // ADR 0019 (N8): set only once a plain (non-`force`) deactivate attempt
+  // 409s with a structured consequence list - drives the second,
+  // "Deactivate anyway" dialog. Never shown speculatively: the first
+  // attempt is always a plain confirm, same as every other destructive
+  // action in this app, and this dialog only exists once that's already
+  // been refused once.
+  const [deactivateBlocked, setDeactivateBlocked] = useState<{
+    message: string
+    projects?: { id: string; code: string; name: string }[]
+    protoWorks?: { id: string; code: string }[]
+  } | null>(null)
 
   const [projectsOpen, setProjectsOpen] = useState(false)
   const [projects, setProjects] = useState<ProjectMembership[] | null>(null)
@@ -83,8 +102,25 @@ export function UserRow({ user, onChanged }: UserRowProps) {
   }
 
   async function handleConfirmRoleChange() {
-    await run(() => changeUserRole(user.id, { role: pendingRole }))
-    setConfirmingRole(false)
+    setBusy(true)
+    setError(null)
+    setBlockedRoleChangeProjects(null)
+    try {
+      await changeUserRole(user.id, { role: pendingRole })
+      setConfirmingRole(false)
+      await onChanged()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.')
+      // ADR 0019 (N8): change-role is a flat block, no override - the
+      // structured `projects` list (the last active PMO/Product Designer/
+      // Engineering member of these) is the only thing worth linking to
+      // here, same reasoning as ProjectTeam's own retrofit.
+      if (err instanceof ApiError && err.projects && err.projects.length > 0) {
+        setBlockedRoleChangeProjects(err.projects)
+      }
+    } finally {
+      setBusy(false)
+    }
   }
 
   // N2: reset-password UX fix - a ConfirmDialog first (each click silently
@@ -101,6 +137,35 @@ export function UserRow({ user, onChanged }: UserRowProps) {
   async function handleDelete() {
     await deleteUser(user.id)
     setConfirmingDelete(false)
+    await onChanged()
+  }
+
+  // ADR 0019 (N8): the plain attempt. A 409 carrying `projects`/`protoWorks`
+  // means a responsibility block, not an ordinary failure - close this
+  // dialog and open the "Deactivate anyway" one instead of just showing the
+  // message in this dialog's own error slot. Any other error (the
+  // self-deactivate 403, a network failure, ...) is left to propagate so
+  // `ConfirmDialog`'s own handling shows it as usual.
+  async function handleConfirmDeactivate() {
+    try {
+      await deactivateUser(user.id)
+      setConfirmingDeactivate(false)
+      await onChanged()
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && (err.projects?.length || err.protoWorks?.length)) {
+        setConfirmingDeactivate(false)
+        setDeactivateBlocked({ message: err.message, projects: err.projects, protoWorks: err.protoWorks })
+        return
+      }
+      throw err
+    }
+  }
+
+  // The override - recomputed and re-checked server-side, never trusting
+  // the consequence list this dialog is only displaying.
+  async function handleForceDeactivate() {
+    await deactivateUser(user.id, { force: true })
+    setDeactivateBlocked(null)
     await onChanged()
   }
 
@@ -149,6 +214,15 @@ export function UserRow({ user, onChanged }: UserRowProps) {
             >
               Cancel
             </button>
+            {blockedRoleChangeProjects && (
+              <ul>
+                {blockedRoleChangeProjects.map((project) => (
+                  <li key={project.id}>
+                    <Link to={`/projects/${project.id}`}>{project.code}</Link> — {project.name}
+                  </li>
+                ))}
+              </ul>
+            )}
           </span>
         )}
       </td>
@@ -194,7 +268,7 @@ export function UserRow({ user, onChanged }: UserRowProps) {
           </button>
         )}
         {user.isActive ? (
-          <button type="button" disabled={busy} onClick={() => run(() => deactivateUser(user.id))}>
+          <button type="button" disabled={busy} onClick={() => setConfirmingDeactivate(true)}>
             Deactivate
           </button>
         ) : (
@@ -231,6 +305,44 @@ export function UserRow({ user, onChanged }: UserRowProps) {
           onConfirm={handleDelete}
           onCancel={() => setConfirmingDelete(false)}
         />
+        <ConfirmDialog
+          open={confirmingDeactivate}
+          title={`Deactivate ${user.name}? They'll be signed out everywhere immediately.`}
+          confirmLabel="Deactivate"
+          danger
+          onConfirm={handleConfirmDeactivate}
+          onCancel={() => setConfirmingDeactivate(false)}
+        />
+        {/* ADR 0019 (N8): only reachable once the plain attempt above 409s -
+            never offered speculatively. */}
+        <ConfirmDialog
+          open={deactivateBlocked !== null}
+          title={`Deactivate ${user.name} anyway?`}
+          confirmLabel="Deactivate anyway"
+          danger
+          onConfirm={handleForceDeactivate}
+          onCancel={() => setDeactivateBlocked(null)}
+        >
+          <p>{deactivateBlocked?.message}</p>
+          {deactivateBlocked?.projects && deactivateBlocked.projects.length > 0 && (
+            <ul>
+              {deactivateBlocked.projects.map((project) => (
+                <li key={project.id}>
+                  <Link to={`/projects/${project.id}`}>{project.code}</Link> — {project.name}
+                </li>
+              ))}
+            </ul>
+          )}
+          {deactivateBlocked?.protoWorks && deactivateBlocked.protoWorks.length > 0 && (
+            <ul>
+              {deactivateBlocked.protoWorks.map((protoWork) => (
+                <li key={protoWork.id}>
+                  <Link to={`/proto-work/${protoWork.id}`}>{protoWork.code}</Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </ConfirmDialog>
       </td>
     </tr>
   )

@@ -153,9 +153,9 @@ describe('Role control', () => {
 })
 
 describe('Deactivate / reactivate controls', () => {
-  it('deactivates then reactivates a user', async () => {
+  it('requires an explicit confirm, then deactivates and reactivates a user', async () => {
     let user = FINANCE_USER
-    stubApi([
+    const api = stubApi([
       { method: 'GET', path: '/users', respond: () => ({ body: [user] }) },
       {
         method: 'POST',
@@ -179,6 +179,11 @@ describe('Deactivate / reactivate controls', () => {
     expect(screen.getByText('Active')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Deactivate' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain("Deactivate Fran Finance? They'll be signed out everywhere immediately.")
+    expect(api.calls.some((c) => c.method === 'POST' && c.path.includes('deactivate'))).toBe(false) // still waiting on the confirm
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Deactivate' }))
 
     await screen.findByText('Inactive')
     expect(screen.getByRole('button', { name: 'Reactivate' })).toBeTruthy()
@@ -186,6 +191,66 @@ describe('Deactivate / reactivate controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reactivate' }))
 
     await screen.findByText('Active')
+  })
+
+  it('cancelling sends no request', async () => {
+    const api = stubApi([route('GET', '/users', { body: [FINANCE_USER] })])
+    renderApp('/users', { session: adminSession })
+    await screen.findByText('Fran Finance')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+
+  // ADR 0019 (N8): a plain attempt 409ing with a structured `projects` list
+  // opens a second "Deactivate anyway" dialog instead of just showing the
+  // message in the first one - confirming that re-submits with `force: true`.
+  it('"Deactivate anyway": a blocked attempt opens a second dialog with real links; confirming it forces the deactivation', async () => {
+    let user = FINANCE_USER
+    const api = stubApi([
+      { method: 'GET', path: '/users', respond: () => ({ body: [user] }) },
+      {
+        method: 'POST',
+        path: '/users/u-finance/deactivate',
+        respond: (request) => {
+          const body = request.body as { force?: boolean }
+          if (!body.force) {
+            return {
+              status: 409,
+              body: {
+                error: 'Cannot deactivate this user - they are the only active PMO on Project(s) PRJ-000001.',
+                projects: [{ id: 'p1', code: 'PRJ-000001', name: 'Solar Lantern Proto' }],
+              },
+            }
+          }
+          user = { ...user, isActive: false }
+          return { body: user }
+        },
+      },
+    ])
+    renderApp('/users', { session: adminSession })
+    await screen.findByText('Fran Finance')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate' }))
+    const firstDialog = await screen.findByRole('dialog')
+    fireEvent.click(within(firstDialog).getByRole('button', { name: 'Deactivate' }))
+
+    const secondDialog = await screen.findByRole('dialog', { name: /anyway/ })
+    expect(secondDialog.textContent).toContain('the only active PMO on Project(s) PRJ-000001')
+    const link = within(secondDialog).getByRole('link', { name: 'PRJ-000001' })
+    expect(link.getAttribute('href')).toBe('/projects/p1')
+
+    fireEvent.click(within(secondDialog).getByRole('button', { name: 'Deactivate anyway' }))
+
+    await screen.findByText('Inactive')
+    const forcedCall = api.calls.find(
+      (c) => c.method === 'POST' && c.path === '/users/u-finance/deactivate' && (c.body as { force?: boolean })?.force,
+    )
+    expect(forcedCall).toBeTruthy()
   })
 })
 

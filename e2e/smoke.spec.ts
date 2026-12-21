@@ -158,9 +158,13 @@ test('ADR 0017: PMO is project-scoped - pmo2@ is invisible until added, then the
   const projectCode = (await page.locator('dt:text-is("Code") + dd').innerText()).trim()
 
   // pmo@ has a real task on this brand-new Project (no Tech Pack and no
-  // designer member yet) - the thing pmo2@ must *not* see below.
+  // designer member yet) - the thing pmo2@ must *not* see below. Scoped to
+  // WAITING_FOR_DESIGN specifically (by link name, not a bare project-code
+  // text search) - a Project this fresh also has no designer *or* engineer
+  // member yet, so ADD_PRODUCT_DESIGNER/ADD_ENGINEER (ADR 0019) repeat the
+  // same code in their own list items too.
   await page.getByRole('link', { name: 'My tasks' }).click()
-  await expect(page.getByText(projectCode, { exact: false })).toBeVisible()
+  await expect(page.getByRole('link', { name: `Waiting for design on ${projectCode}.` })).toBeVisible()
 
   await logOut(page)
 
@@ -520,4 +524,120 @@ test('D1 (ADR 0018): Project cancel/reopen, cancel blocked by an unconfirmed Pro
   await expect(page.getByRole('alert')).toContainText(blockedProtoRequestCode)
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(page.locator('dt:text-is("Status") + dd')).toContainText('Active')
+})
+
+test('N8 (ADR 0019): deactivation is blocked by default, "Deactivate anyway" shows a real link and overrides it', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await logIn(page, ADMIN_EMAIL, ADMIN_PASSWORD)
+
+  // A fresh, throwaway PMO - never the seeded pmo@kyvera.dev, which other
+  // tests (including re-runs of this one) still need active and able to
+  // log in.
+  const pmoName = `N8 Smoke PMO ${Date.now()}`
+  await page.getByRole('link', { name: 'Users' }).click()
+  await page.getByLabel('Name', { exact: true }).fill(pmoName)
+  await page.getByLabel('Email').fill(`n8-smoke-pmo-${Date.now()}@kyvera.dev`)
+  await page.getByLabel('Role').selectOption('PMO')
+  await page.getByRole('button', { name: 'Create user' }).click()
+  await page.waitForSelector(`text=${pmoName}`)
+  await page.getByRole('button', { name: 'Done' }).click()
+
+  // ADMIN creates a Project with this fresh PMO as its Initial PMO (ADR
+  // 0017 point 6) - makes them the Project's sole PMO member without ever
+  // having to log in as them.
+  const projectName = `N8 Smoke ${Date.now()}`
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  // This is the one call site that arrives here straight from the Users
+  // page, which has its own "Name" field (NewUserForm) - without waiting
+  // for the new page to actually land, `getByLabel('Name').fill(...)` can
+  // hit that stale, just-emptied field mid-navigation instead of this
+  // page's own, leaving the real one blank and the submit button stuck
+  // disabled. Every other project-creation call site in this file arrives
+  // here directly, so it never collides with another "Name" field.
+  await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible()
+  await page.getByLabel('Name').fill(projectName)
+  // exact: true - ADMIN's "Initial PMO" <select> (rendered only for this
+  // actor) picks up its own <option> text as part of its computed
+  // accessible name, which can substring-match 'Product' depending on the
+  // browser's accname implementation; every other call site here logs in
+  // as PMO, where that picker never renders at all.
+  await page.getByLabel('Product', { exact: true }).fill('Widget')
+  const initialPmoPicker = page.getByLabel('Initial PMO')
+  await initialPmoPicker.selectOption({ label: pmoName })
+  // The picker's own fetch can still be in flight when selectOption runs;
+  // wait for the selection to actually land in state (button-enabled is the
+  // same `pmoUserId !== ''` check) rather than clicking straight away and
+  // getting a 30s "element is not enabled" timeout with no clue why.
+  await expect(initialPmoPicker).not.toHaveValue('')
+  await page.getByRole('button', { name: 'Create project' }).click()
+  await expect(page.getByRole('heading', { name: projectName })).toBeVisible()
+  const projectCode = (await page.locator('dt:text-is("Code") + dd').innerText()).trim()
+
+  // The last-active-PMO block (row 2) fires the instant ADMIN tries to
+  // deactivate this fresh PMO - they're its only active member.
+  await page.getByRole('link', { name: 'Users' }).click()
+  const pmoRow = page.locator('tr', { hasText: pmoName })
+  await pmoRow.getByRole('button', { name: 'Deactivate' }).click()
+
+  const firstDialog = page.getByRole('dialog').first()
+  await expect(firstDialog).toContainText('signed out everywhere')
+  await firstDialog.getByRole('button', { name: 'Deactivate' }).click()
+
+  // Blocked - a second dialog opens with a real link to the affected Project,
+  // not just a sentence naming it.
+  const secondDialog = page.getByRole('dialog', { name: /anyway/ })
+  await expect(secondDialog).toContainText(projectCode)
+  const projectLink = secondDialog.getByRole('link', { name: projectCode })
+  await expect(projectLink).toHaveAttribute('href', new RegExp(`/projects/`))
+
+  await secondDialog.getByRole('button', { name: 'Deactivate anyway' }).click()
+  await expect(pmoRow).toContainText('Inactive')
+
+  // The safety net: ADD_PMO reappears for ADMIN, live-computed, no extra
+  // state the override needed to write for this row.
+  await page.getByRole('link', { name: 'My tasks' }).click()
+  await expect(page.getByText(new RegExp(`Add a PMO to ${projectCode}`))).toBeVisible()
+})
+
+test('N8 (ADR 0019): removing the last active Engineering member is blocked, naming the Project', async ({ page }) => {
+  await page.goto('/')
+  await logIn(page, EMAIL, PASSWORD)
+
+  const projectName = `N8 Engineer Smoke ${Date.now()}`
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.getByLabel('Name').fill(projectName)
+  await page.getByLabel('Product').fill('Widget')
+  await page.getByRole('button', { name: 'Create project' }).click()
+  await expect(page.getByRole('heading', { name: projectName })).toBeVisible()
+
+  await addProjectMember(page, 'Deepa Designer (product_designer)')
+  await addProjectMember(page, 'Emre Engineering (engineering)')
+
+  // Only PRODUCT_DESIGNER/ADMIN can create a Tech Pack - switch to the
+  // designer for this one step, then back to PMO to attempt the removal.
+  await logOut(page)
+  await logIn(page, DESIGNER_EMAIL, DESIGNER_PASSWORD)
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.locator('tr', { hasText: projectName }).getByRole('link').first().click()
+  await page.getByLabel('Files').setInputFiles({
+    name: 'spec.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('tech pack spec bytes'),
+  })
+  await page.getByRole('button', { name: 'Create tech pack' }).click()
+  await waitForHeadingCode(page, 'TP-')
+  await logOut(page)
+
+  await logIn(page, EMAIL, PASSWORD)
+  await page.getByRole('link', { name: /^Projects$/ }).click()
+  await page.locator('tr', { hasText: projectName }).getByRole('link').first().click()
+
+  // Emre is still the only active Engineering member, and the version just
+  // uploaded has no confirmation yet - removal is refused.
+  const engineeringRow = page.getByRole('list').locator('li', { hasText: /^Emre Engineering \(engineering\)/ })
+  await engineeringRow.getByRole('button', { name: 'Remove' }).click()
+
+  await expect(engineeringRow).toContainText('the only active ENGINEERING')
 })
