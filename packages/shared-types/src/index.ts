@@ -109,6 +109,9 @@ export interface BlockedActionError {
   error: string;
   projects?: { id: string; code: string; name: string }[];
   protoWorks?: { id: string; code: string }[];
+  /** ADR 0020: an open Quality Order (or one with an incomplete Shipping)
+   * assigned to the user a block is naming - same shape as `protoWorks`. */
+  qualityOrders?: { id: string; code: string }[];
 }
 
 // ---------------------------------------------------------------------------
@@ -551,6 +554,288 @@ export interface AssignProtoWorkRequest {
 }
 
 // ---------------------------------------------------------------------------
+// QA resource master, Quality Order (Stage 6), Shipping (ADR 0020 in the
+// API). Mirrors ManufacturerMaster/ProtoWork's own shapes closely - see the
+// ADR for every place this deliberately diverges from Slice B's precedent
+// (an explicit status enum, Stage 6's own merchandiser assignment column).
+// ---------------------------------------------------------------------------
+
+export const QA_INSPECTION_RESULTS = ["PASS", "FAIL"] as const;
+export type QaInspectionResult = (typeof QA_INSPECTION_RESULTS)[number];
+
+/** ADR 0020: a deliberate one-off departure from this domain's usual
+ * nullable-fields-not-an-enum shape (TechPack/ProtoRequest both avoid one) -
+ * justified specifically because this entity loops (`REWORK` back to an
+ * inspection step) rather than moving strictly forward. */
+export const QUALITY_ORDER_STATUSES = ["AWAITING_QA", "INSPECTED", "SUBMITTED", "REWORK", "APPROVED"] as const;
+export type QualityOrderStatus = (typeof QUALITY_ORDER_STATUSES)[number];
+
+/** Which of the two ways a round can close into `REWORK` produced a given
+ * `QualityOrderReviewHistoryEntry` - SOP silent (§13 says nothing about a
+ * failed inspection or a rejected Quality Order), this ADR's own judgment
+ * call. */
+export const QUALITY_ORDER_REWORK_TRIGGERS = ["INSPECTION_FAILED", "PRODUCT_DESIGNER_REJECTED", "PMO_REJECTED"] as const;
+export type QualityOrderReworkTrigger = (typeof QUALITY_ORDER_REWORK_TRIGGERS)[number];
+
+/** Master data (ADR 0006 point 7), mirroring `ManufacturerMaster` exactly -
+ * not a `users` row, no `code` (the SOP's own §12 traceability table doesn't
+ * name one for a QA resource either). Shape of `GET /qa-resources` entries
+ * and the response of `POST /qa-resources`. */
+export interface QaResourceMaster {
+  id: string;
+  name: string;
+  contactName: string | null;
+  contactEmail: string | null;
+  contactPhone: string | null;
+  isActive: boolean;
+  createdById: string;
+  createdAt: string;
+  /** ADR 0020: true only if zero `QualityOrder` rows ever reference it. */
+  canDelete: boolean;
+}
+
+/** Body of `POST /qa-resources` and `PATCH /qa-resources/:id` (all fields
+ * optional on the latter). PMO or ADMIN only. */
+export interface CreateQaResourceRequest {
+  name: string;
+  contactName?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+}
+
+export type UpdateQaResourceRequest = Partial<CreateQaResourceRequest>;
+
+/** Shape of `GET /qa-resources/candidates` - a narrow, minimal picker list
+ * (ADR 0013 point 6's precedent), also open to `MERCHANDISER` (ADR 0020
+ * point 1) unlike the full admin surface above: the assigner here is the
+ * assigned Merchandiser, not PMO, unlike `ManufacturerMaster`'s own picker. */
+export interface QaResourceCandidate {
+  id: string;
+  name: string;
+  isActive: boolean;
+}
+
+/** One closed round in a Quality Order's history (ADR 0020 point 2b) -
+ * written only when a round closes into `REWORK` (never for one that
+ * reaches `APPROVED`, which is terminal) - nested under `QualityOrder.
+ * reviewHistory`, newest first. Snapshots every field the live row's own
+ * reset is about to clear, so nothing from a prior round - including a
+ * decision that was `APPROVED` and got superseded by the other party's
+ * rejection - is ever lost. */
+export interface QualityOrderReviewHistoryEntry {
+  id: string;
+  qualityOrderId: string;
+  roundNumber: number;
+  qaResourceId: string | null;
+  qaResource: QaResourceMaster | null;
+  qaResourceAssignedAt: string | null;
+  qaResourceAssignedById: string | null;
+  qaResourceAssignedBy: UserSummary | null;
+  inspectionResult: QaInspectionResult | null;
+  inspectionNotes: string | null;
+  inspectionEnteredAt: string | null;
+  inspectionEnteredById: string | null;
+  inspectionEnteredBy: UserSummary | null;
+  /** This round's inspection report file(s) - oldest first. */
+  attachments: Attachment[];
+  submittedAt: string | null;
+  submittedById: string | null;
+  submittedBy: UserSummary | null;
+  productDesignerDecision: ApprovalDecision | null;
+  productDesignerDecidedAt: string | null;
+  productDesignerDecidedById: string | null;
+  productDesignerDecidedBy: UserSummary | null;
+  productDesignerNotes: string | null;
+  pmoDecision: ApprovalDecision | null;
+  pmoDecidedAt: string | null;
+  pmoDecidedById: string | null;
+  pmoDecidedBy: UserSummary | null;
+  pmoNotes: string | null;
+  reworkExpectedReinspectionDate: string | null;
+  reworkTrigger: QualityOrderReworkTrigger;
+  /** The rejecting party's typed reason - null for `INSPECTION_FAILED`,
+   * where `inspectionNotes` already carries the "why". */
+  reworkReason: string | null;
+  reworkClosedAt: string;
+  reworkClosedById: string;
+  reworkClosedBy: UserSummary;
+}
+
+/** One entry in a Quality Order's chat/update log (step 21's Stage 6
+ * analogue, same shape as `ProtoWorkUpdate`), always nested under
+ * `QualityOrder.updates` - oldest first. */
+export interface QualityOrderUpdate {
+  id: string;
+  qualityOrderId: string;
+  authorId: string;
+  author: UserSummary;
+  body: string;
+  createdAt: string;
+}
+
+/** Body of `POST /quality-orders/:id/updates`. The assigned Merchandiser
+ * only; 409s once `status === 'APPROVED'`. */
+export interface AddQualityOrderUpdateRequest {
+  body: string;
+}
+
+/** Shape of `GET /quality-orders`, `GET /quality-orders/:id`, and the
+ * response of every Quality Order write. Stage 6's output - one row per
+ * completed Proto Work (ADR 0020 point 5, Bulk-readiness: exactly one of
+ * `protoWorkId`/a future `bulkWorkId` is ever set; only `protoWorkId` is
+ * modeled so far - Slice D adds the other). */
+export interface QualityOrder {
+  id: string;
+  code: string;
+  projectId: string;
+  project: { id: string; code: string; name: string };
+  protoWorkId: string | null;
+  protoWork: { id: string; code: string } | null;
+  status: QualityOrderStatus;
+  currentRound: number;
+  /** Stage 6's own ownership (ADR 0020 point 4) - seeded from the Proto
+   * Work's assigned Merchandiser at creation, *independent* from then on
+   * (not read live through ProtoWork) - fixes a gap where a Merchandiser
+   * deactivated after their Proto Work completed would otherwise leave an
+   * open Quality Order/Shipping with nobody who can act on it and no
+   * existing safety net to catch it. Reassignable by PMO via `POST
+   * .../reassign-merchandiser` at any status. */
+  assignedMerchandiserId: string | null;
+  assignedMerchandiser: UserSummary | null;
+  /** Null until the first explicit reassignment - see
+   * `assignedMerchandiserId`'s own doc comment. */
+  merchandiserAssignedAt: string | null;
+  merchandiserAssignedById: string | null;
+  merchandiserAssignedBy: UserSummary | null;
+  /** Step 25 - reassignable any time before `SUBMITTED`/`APPROVED`; *not*
+   * reset when a round closes into `REWORK` (re-inspection defaults to the
+   * same QA resource, freely reassignable). */
+  qaResourceId: string | null;
+  qaResource: QaResourceMaster | null;
+  qaResourceAssignedAt: string | null;
+  qaResourceAssignedById: string | null;
+  qaResourceAssignedBy: UserSummary | null;
+  /** Step 26. A `FAIL` here moves straight to `REWORK` - `submit` can never
+   * be called on one (ADR 0020 point 2a: enforced structurally, not by a
+   * check inside `submit` itself). */
+  inspectionResult: QaInspectionResult | null;
+  inspectionNotes: string | null;
+  inspectionEnteredAt: string | null;
+  inspectionEnteredById: string | null;
+  inspectionEnteredBy: UserSummary | null;
+  /** The current round's inspection report file(s) - oldest first. */
+  attachments: Attachment[];
+  /** Step 27. */
+  submittedAt: string | null;
+  submittedById: string | null;
+  submittedBy: UserSummary | null;
+  /** The SOP's required dual sign-off (§13) - two independent decisions
+   * against the same submission. `Shipping` cannot exist until both read
+   * `APPROVED` - the hard rule is unreachable by construction, not a guard
+   * that could be forgotten. */
+  productDesignerDecision: ApprovalDecision | null;
+  productDesignerDecidedAt: string | null;
+  productDesignerDecidedById: string | null;
+  productDesignerDecidedBy: UserSummary | null;
+  productDesignerNotes: string | null;
+  pmoDecision: ApprovalDecision | null;
+  pmoDecidedAt: string | null;
+  pmoDecidedById: string | null;
+  pmoDecidedBy: UserSummary | null;
+  pmoNotes: string | null;
+  /** Current state only, set/updatable while `status === 'REWORK'` - see
+   * `reviewHistory` for every past round's own copy. */
+  reworkExpectedReinspectionDate: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  /** Newest first - every past round this Quality Order was reset off of. */
+  reviewHistory: QualityOrderReviewHistoryEntry[];
+  /** Oldest first. */
+  updates: QualityOrderUpdate[];
+  /** Non-null exactly once `status === 'APPROVED'`. */
+  shipping: Shipping | null;
+}
+
+/** Body of `POST /quality-orders/:id/qa-resource`. The assigned
+ * Merchandiser only (no ADMIN carve-in, ADR 0015/0020 precedent); allowed
+ * any time before `SUBMITTED`/`APPROVED`. */
+export interface AssignQaResourceRequest {
+  qaResourceId: string;
+}
+
+/** Body of `POST /quality-orders/:id/inspection-result` (`multipart/
+ * form-data` - this shape describes the non-file fields; `files` travel the
+ * same way Tech Pack version uploads do). The assigned Merchandiser only;
+ * allowed while `AWAITING_QA`/`INSPECTED`/`REWORK`, 400s if no QA resource
+ * is assigned yet. */
+export interface EnterInspectionResultRequest {
+  outcome: QaInspectionResult;
+  notes?: string;
+}
+
+/** Body of `POST /quality-orders/:id/rework/reinspection-date`. The
+ * assigned Merchandiser only; only while `status === 'REWORK'`; must be a
+ * future date (ADR 0015 U4's business-timezone rule, reused). */
+export interface SetReinspectionDateRequest {
+  reinspectionDate: string;
+}
+
+/** Body of `POST /quality-orders/:id/decision`. Exactly `PRODUCT_DESIGNER`
+ * or `PMO` (project members), no ADMIN carve-out (ADR 0009's reasoning
+ * extended - this is genuine dual sign-off, the same category as
+ * Engineering confirm/Management decide) - the caller's own role decides
+ * which of the two decision slots this fills. `notes` is required when
+ * rejecting. A `REJECTED` decision archives the current round into
+ * `reviewHistory` and resets to `REWORK`; both decisions approved moves to
+ * `APPROVED` and auto-creates `Shipping`. */
+export interface DecideQualityOrderRequest {
+  decision: ApprovalDecision;
+  notes?: string;
+}
+
+/** Body of `POST /quality-orders/:id/reassign-merchandiser`. PMO or ADMIN;
+ * no status restriction - this exists specifically to fix a Quality Order/
+ * Shipping whose assigned Merchandiser was deactivated after their Proto
+ * Work had already completed (ADR 0020 point 4), which can happen at any
+ * status, including after `APPROVED` while `Shipping` is still incomplete. */
+export interface ReassignQualityOrderMerchandiserRequest {
+  merchandiserId: string;
+}
+
+/** Shape of `GET /shipping/:id` and the response of `POST .../complete`.
+ * Auto-created the instant its Quality Order reaches `APPROVED` (ADR 0020).
+ * "Completed" means exactly step 29: courier/trackingNumber/
+ * expectedDeliveryDate entered - *not* that the physical sample has been
+ * received. Receiving and reviewing it is SOP §11 (Stage 7, Sample Review),
+ * Slice D's, not modeled or implied here. */
+export interface Shipping {
+  id: string;
+  code: string;
+  projectId: string;
+  project: { id: string; code: string; name: string };
+  qualityOrderId: string;
+  qualityOrder: { id: string; code: string };
+  courier: string | null;
+  trackingNumber: string | null;
+  expectedDeliveryDate: string | null;
+  completedAt: string | null;
+  completedById: string | null;
+  completedBy: UserSummary | null;
+  createdAt: string;
+}
+
+/** Body of `POST /shipping/:id/complete`. The assigned Merchandiser only
+ * (read through its Quality Order's own `assignedMerchandiserId`, not a
+ * separate field of its own); sets all three fields together, in one call -
+ * 409s once already completed. `expectedDeliveryDate` must be a future date
+ * (ADR 0015 U4's rule, reused). */
+export interface CompleteShippingRequest {
+  courier: string;
+  trackingNumber: string;
+  expectedDeliveryDate: string;
+}
+
+// ---------------------------------------------------------------------------
 // User management (ADR 0010/0011 in the API). Accounts are created, role-
 // changed, deactivated/reactivated and password-reset by an admin - there is
 // no self-registration. `ChangePasswordRequest` is the one exception: any
@@ -735,6 +1020,26 @@ export const TASK_TYPES = [
   // ADMIN carve-in either, so this is the same severity class as
   // ADD_ENGINEER, just company-wide instead of per-Project.
   "MANAGEMENT_UNAVAILABLE",
+  // ADR 0020 (Slice C, Stage 6) - the assigned Merchandiser's own
+  // progressive tasks, mirroring Stage 4/5's shape.
+  "ASSIGN_QA_RESOURCE",
+  "ENTER_INSPECTION_RESULT",
+  "SUBMIT_QUALITY_ORDER",
+  "ADD_SHIPPING_DETAILS",
+  // PRODUCT_DESIGNER's and PMO's own independent copy of the same task type -
+  // each clears only their own decision slot.
+  "DECIDE_QUALITY_ORDER",
+  // The assigned Merchandiser's task when a QA resource assigned to an
+  // unsubmitted Quality Order is deactivated (ADR 0020, ADR 0019 row 9) -
+  // mirrors REASSIGN_MANUFACTURER's shape, Merchandiser-facing since they're
+  // the one who assigns a QA resource here, not PMO.
+  "REASSIGN_QA_RESOURCE",
+  // PMO's/ADMIN's task when the Merchandiser assigned to an open Quality
+  // Order/incomplete Shipping is deactivated (ADR 0020 point 4) - live-
+  // computed, same "no new state to write" shape as ADD_PMO/
+  // ADD_PRODUCT_DESIGNER/ADD_ENGINEER, since QualityOrder.assignedMerchandiserId
+  // is left exactly as it was rather than reset.
+  "REASSIGN_MERCHANDISER",
 ] as const;
 export type TaskType = (typeof TASK_TYPES)[number];
 
@@ -759,6 +1064,9 @@ export interface Task {
   protoRequestCode?: string;
   protoWorkId?: string;
   protoWorkCode?: string;
+  /** ADR 0020. */
+  qualityOrderId?: string;
+  qualityOrderCode?: string;
   /** U3: when the event that created this task happened - e.g. a Tech
    * Pack's own creation, a remark's timestamp, a version confirmation's
    * timestamp - whichever `taskService`'s per-type logic actually used to
@@ -796,6 +1104,21 @@ export const NOTIFICATION_TYPES = [
   // QUEUED - the reappearing ASSIGN_MERCHANDISER task alone isn't enough
   // signal for something this disruptive.
   "PROTO_WORK_REASSIGNMENT_NEEDED",
+  // ADR 0020 (Slice C, Stage 6).
+  "QUALITY_ORDER_SUBMITTED",
+  // One type for either of the two triggers that can close a round into
+  // REWORK (a FAIL inspection, or either party's rejection) - the stored
+  // reworkTrigger/reworkReason on the history row is where that distinction
+  // lives, not the notification type.
+  "QUALITY_ORDER_REWORK",
+  "QUALITY_ORDER_APPROVED",
+  "SHIPPING_COMPLETED",
+  // A forced deactivation of the Merchandiser assigned to an open Quality
+  // Order/incomplete Shipping - unlike PROTO_WORK_REASSIGNMENT_NEEDED,
+  // nothing is reset (there's no "unassigned" QualityOrderStatus), but
+  // losing the one person who could act on it is still disruptive enough to
+  // notify on, not just leave to the live REASSIGN_MERCHANDISER task.
+  "MERCHANDISER_REASSIGNMENT_NEEDED",
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 

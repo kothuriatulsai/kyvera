@@ -32,6 +32,9 @@ export class ValidationError extends AppError {
 export interface ConflictDetails {
   projects?: { id: string; code: string; name: string }[];
   protoWorks?: { id: string; code: string }[];
+  /** ADR 0020: an open Quality Order (or one with an incomplete Shipping)
+   * assigned to the user a block is naming - same shape as `protoWorks`. */
+  qualityOrders?: { id: string; code: string }[];
 }
 
 export class ConflictError extends AppError {
