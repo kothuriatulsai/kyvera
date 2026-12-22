@@ -1,10 +1,23 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { prisma } from "../src/repositories/prismaClient";
 import { cleanupSopFixtures } from "./helpers/cleanup";
 import { createTestUser } from "./helpers/auth";
 import { addMember } from "./helpers/membership";
+
+// The same migration SQL run against the dev/prod database - read and
+// executed directly here so the test exercises the real backfill, not a
+// reimplementation of it that could drift from what actually ships.
+const BACKFILL_SQL = readFileSync(
+  path.join(
+    __dirname,
+    "../src/prisma/migrations/20261223150000_backfill_quality_orders_for_completed_proto_work/migration.sql",
+  ),
+  "utf8",
+);
 
 // ADR 0020: Stage 6 (Quality Order) - the rework loop, the dual sign-off,
 // and the ownership fix (point 4).
@@ -583,5 +596,51 @@ describe("ADR 0019 row 1 widened for an open Quality Order (ADR 0020 point 4)", 
     const { agent: admin } = await createTestUser(app, "ADMIN");
     const res = await admin.post(`/users/${fx.merchandiserId}/deactivate`);
     expect(res.status, JSON.stringify(res.body)).toBe(200);
+  });
+});
+
+describe("Quality Order backfill migration (ADR 0020 consequences)", () => {
+  it("backfills exactly one AWAITING_QA Quality Order for a completed Proto Work missing one, seeded with its assigned Merchandiser; a second run creates no duplicate", async () => {
+    const fx = await setUpQualityOrder();
+    // Simulates "this Proto Work completed before Slice C existed" - the
+    // live code already auto-created a QualityOrder for it the moment the
+    // Proto Work completed, so delete it to recreate the pre-migration gap
+    // this backfill exists to close.
+    await prisma.qualityOrder.delete({ where: { id: fx.qualityOrderId } });
+    expect(await prisma.qualityOrder.findMany({ where: { projectId: fx.project.id } })).toHaveLength(0);
+
+    await prisma.$executeRawUnsafe(BACKFILL_SQL);
+
+    const afterFirstRun = await prisma.qualityOrder.findMany({ where: { projectId: fx.project.id } });
+    expect(afterFirstRun).toHaveLength(1);
+    const backfilled = afterFirstRun[0];
+    expect(backfilled.status).toBe("AWAITING_QA");
+    expect(backfilled.currentRound).toBe(1);
+    expect(backfilled.assignedMerchandiserId).toBe(fx.merchandiserId);
+    expect(backfilled.code).toMatch(/^QO-\d{6,}$/);
+
+    // Idempotent: running it again creates no second row for the same
+    // Proto Work - the NOT EXISTS clause already finds the one just
+    // created, backed up by the proto_work_id unique index.
+    await prisma.$executeRawUnsafe(BACKFILL_SQL);
+    const afterSecondRun = await prisma.qualityOrder.findMany({ where: { projectId: fx.project.id } });
+    expect(afterSecondRun).toHaveLength(1);
+    expect(afterSecondRun[0].id).toBe(backfilled.id);
+  });
+
+  it("does not touch a Proto Work that's QUEUED or ASSIGNED, only COMPLETED ones", async () => {
+    const fx = await setUpQualityOrder();
+    await prisma.qualityOrder.delete({ where: { id: fx.qualityOrderId } });
+
+    const { agent: pmo2 } = await createTestUser(app, "PMO");
+    const otherProject = await pmo2.post("/projects").send({ name: `Backfill Untouched ${randomUUID()}`, productName: "Widget" });
+    createdProjectIds.push(otherProject.body.id);
+
+    await prisma.$executeRawUnsafe(BACKFILL_SQL);
+
+    // Only the deliberately-deleted one comes back; nothing is created out
+    // of thin air for a Project with no completed Proto Work at all.
+    expect(await prisma.qualityOrder.findMany({ where: { projectId: fx.project.id } })).toHaveLength(1);
+    expect(await prisma.qualityOrder.findMany({ where: { projectId: otherProject.body.id } })).toHaveLength(0);
   });
 });
