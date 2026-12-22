@@ -2,17 +2,19 @@
 
 ## Status
 
-Proposed, 2026-12-23 (Slice C). **Revised same day**, before any code was
-written, after review raised five issues with the first draft (lost data on
-rejection, a missing FAIL/rework path, an ownership gap once a Proto Work
-completes, no room for the Bulk cycle, and an underspecified "shipped"
-meaning). Phase 0 (this document) landed on its own first, per the
-precedent ADR 0019 set. **Implementation underway** (Phase 1, API): the
-data model, QA resource master, the Quality Order status machine/rework
-loop/dual sign-off, Shipping, the point 4 ownership fix and its ADR 0019
-row 1 amendment, and the point 4a amendment to ADR 0018's cancel guard are
-built and tested; the migration backfill (point consequences) is still
-ahead.
+Accepted and implemented, 2026-12-23 (Slice C). **Revised same day**, before
+any code was written, after review raised five issues with the first draft
+(lost data on rejection, a missing FAIL/rework path, an ownership gap once
+a Proto Work completes, no room for the Bulk cycle, and an underspecified
+"shipped" meaning). Phase 0 (this document) landed on its own first, per
+the precedent ADR 0019 set. **Phase 1 (API) is merged** (PR #53): the data
+model, QA resource master, the Quality Order status machine/rework loop/
+dual sign-off, Shipping, the point 4 ownership fix and its ADR 0019 row 1
+amendment, and the point 4a amendment to ADR 0018's cancel guard. The migration backfill (section 2's
+own paragraph, below) was found missing from that PR after merge - a live
+`PW-000001` with no `QualityOrder` confirmed the gap was real, not
+theoretical - and landed as its own immediate follow-up fix, on a fresh
+branch off the merged `main`. Phase 2 (web UI + e2e) is next.
 
 ## Context
 
