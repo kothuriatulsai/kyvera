@@ -15,6 +15,7 @@ export async function cleanupSopFixtures(opts: {
   projectIds: string[];
   techPackIds: string[];
   manufacturerIds?: string[];
+  qaResourceIds?: string[];
 }) {
   try {
     await cleanupSopFixturesOrThrow(opts);
@@ -26,7 +27,8 @@ export async function cleanupSopFixtures(opts: {
     throw new Error(
       `cleanupSopFixtures failed partway through - some of projects=[${opts.projectIds.join(", ")}] ` +
         `techPacks=[${opts.techPackIds.join(", ")}] manufacturers=[${(opts.manufacturerIds ?? []).join(", ")}] ` +
-        `may be left in the database for a later test file to trip over. Original error: ${String(err)}`,
+        `qaResources=[${(opts.qaResourceIds ?? []).join(", ")}] may be left in the database for a later test ` +
+        `file to trip over. Original error: ${String(err)}`,
       { cause: err },
     );
   }
@@ -36,8 +38,9 @@ async function cleanupSopFixturesOrThrow(opts: {
   projectIds: string[];
   techPackIds: string[];
   manufacturerIds?: string[];
+  qaResourceIds?: string[];
 }) {
-  const { projectIds, techPackIds, manufacturerIds = [] } = opts;
+  const { projectIds, techPackIds, manufacturerIds = [], qaResourceIds = [] } = opts;
 
   const tpAttachments = await prisma.attachment.findMany({
     where: { techPackVersion: { techPackId: { in: techPackIds } } },
@@ -47,9 +50,24 @@ async function cleanupSopFixturesOrThrow(opts: {
     where: { protoRequest: { techPackVersion: { techPackId: { in: techPackIds } } } },
     select: { id: true, storageKey: true },
   });
-  const allAttachments = [...tpAttachments, ...poAttachments];
+  // ADR 0020: a Quality Order's inspection report file(s).
+  const qoAttachments = await prisma.attachment.findMany({
+    where: { qualityOrder: { protoWork: { protoRequest: { techPackVersion: { techPackId: { in: techPackIds } } } } } },
+    select: { id: true, storageKey: true },
+  });
+  const allAttachments = [...tpAttachments, ...poAttachments, ...qoAttachments];
   await prisma.attachment.deleteMany({ where: { id: { in: allAttachments.map((a) => a.id) } } });
   await Promise.all(allAttachments.map((a) => attachmentStorage.delete(a.storageKey)));
+
+  // ADR 0020 (Slice C): Quality Order/Shipping chain, one level deeper than
+  // ProtoWork - has to go before the ProtoWork it points at (onDelete:
+  // Restrict) and before the TechPack chain beneath it.
+  const qoWhere = { protoWork: { protoRequest: { techPackVersion: { techPackId: { in: techPackIds } } } } };
+  await prisma.shipping.deleteMany({ where: { qualityOrder: qoWhere } });
+  await prisma.qualityOrderMerchandiserAssignmentHistory.deleteMany({ where: { qualityOrder: qoWhere } });
+  await prisma.qualityOrderUpdate.deleteMany({ where: { qualityOrder: qoWhere } });
+  await prisma.qualityOrderReviewHistory.deleteMany({ where: { qualityOrder: qoWhere } });
+  await prisma.qualityOrder.deleteMany({ where: qoWhere });
 
   await prisma.protoWorkUpdate.deleteMany({
     where: { protoWork: { protoRequest: { techPackVersion: { techPackId: { in: techPackIds } } } } },
@@ -90,6 +108,8 @@ async function cleanupSopFixturesOrThrow(opts: {
 
   // After every ProtoRequest that referenced one is gone (above).
   await prisma.manufacturerMaster.deleteMany({ where: { id: { in: manufacturerIds } } });
+  // After every QualityOrder that referenced one is gone (above).
+  await prisma.qaResourceMaster.deleteMany({ where: { id: { in: qaResourceIds } } });
 
   await cleanupTestUsers();
   await prisma.$disconnect();

@@ -8,6 +8,9 @@ import { meRoutes } from "./meRoutes";
 import { projectRoutes } from "./projectRoutes";
 import { protoRequestRoutes } from "./protoRequestRoutes";
 import { protoWorkRoutes } from "./protoWorkRoutes";
+import { qaResourceRoutes } from "./qaResourceRoutes";
+import { qualityOrderRoutes } from "./qualityOrderRoutes";
+import { shippingRoutes } from "./shippingRoutes";
 import { techPackRoutes } from "./techPackRoutes";
 import { userRoutes } from "./userRoutes";
 
@@ -29,5 +32,8 @@ routes.use("/attachments", attachmentRoutes);
 routes.use("/proto-requests", protoRequestRoutes);
 routes.use("/proto-work", protoWorkRoutes);
 routes.use("/manufacturers", manufacturerRoutes);
+routes.use("/qa-resources", qaResourceRoutes);
+routes.use("/quality-orders", qualityOrderRoutes);
+routes.use("/shipping", shippingRoutes);
 routes.use("/users", userRoutes);
 routes.use("/me", meRoutes);

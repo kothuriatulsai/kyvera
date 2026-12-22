@@ -4,6 +4,7 @@ import * as projectMemberRepository from "../repositories/projectMemberRepositor
 import * as protoWorkRepository from "../repositories/protoWorkRepository";
 import * as protoWorkAssignmentHistoryRepository from "../repositories/protoWorkAssignmentHistoryRepository";
 import * as forcedDeactivationRepository from "../repositories/forcedDeactivationRepository";
+import * as qualityOrderRepository from "../repositories/qualityOrderRepository";
 import * as techPackRepository from "../repositories/techPackRepository";
 import { prisma } from "../repositories/prismaClient";
 import { normalizeEmail } from "./authService";
@@ -128,15 +129,39 @@ const PROJECT_ROLE_CONDITIONS: Partial<Record<UserRole, (projectId: string) => P
   ENGINEERING: (projectId) => techPackRepository.hasUnconfirmedLatestVersion(projectId),
 };
 
-// N7/N4's own original check, unchanged in shape - every uncompleted Proto
-// Work still assigned to this user, anywhere.
+// N7/N4's own original check - every uncompleted Proto Work still assigned
+// to this user, anywhere. ADR 0020 amendment (point 4): widened to also
+// catch an open Quality Order (or an APPROVED one with an incomplete
+// Shipping) assigned to this user through its *own* independent
+// assignedMerchandiserId - a Merchandiser can be deactivated/role-changed
+// after their Proto Work completes without this, otherwise stranding an
+// open Stage 6 record with nobody who can act on it. Same "a later ADR
+// amends an earlier one in its own text" convention as ADR 0020's own
+// amendment to ADR 0017/0018.
 async function merchandiserConsequence(targetId: string): Promise<ResponsibilityConsequence | null> {
-  const assigned = await protoWorkRepository.findManyAssignedTo(targetId, null);
-  if (assigned.length === 0) return null;
-  const codes = assigned.map((pw) => pw.code).join(", ");
+  const [assignedProtoWorks, assignedQualityOrders] = await Promise.all([
+    protoWorkRepository.findManyAssignedTo(targetId, null),
+    qualityOrderRepository.findManyAssignedTo(targetId, null),
+  ]);
+  if (assignedProtoWorks.length === 0 && assignedQualityOrders.length === 0) return null;
+
+  const parts: string[] = [];
+  if (assignedProtoWorks.length > 0) {
+    parts.push(`an uncompleted Proto Work (${assignedProtoWorks.map((pw) => pw.code).join(", ")})`);
+  }
+  if (assignedQualityOrders.length > 0) {
+    parts.push(`an open Quality Order (${assignedQualityOrders.map((qo) => qo.code).join(", ")})`);
+  }
   return {
-    message: `still the assigned Merchandiser on an uncompleted Proto Work (${codes})`,
-    details: { protoWorks: assigned.map((pw) => ({ id: pw.id, code: pw.code })) },
+    message: `still the assigned Merchandiser on ${parts.join(" and ")}`,
+    details: {
+      ...(assignedProtoWorks.length > 0
+        ? { protoWorks: assignedProtoWorks.map((pw) => ({ id: pw.id, code: pw.code })) }
+        : {}),
+      ...(assignedQualityOrders.length > 0
+        ? { qualityOrders: assignedQualityOrders.map((qo) => ({ id: qo.id, code: qo.code })) }
+        : {}),
+    },
   };
 }
 
@@ -195,9 +220,11 @@ async function responsibilityConsequences(targetId: string, role: UserRole): Pro
 function mergeDetails(consequences: ResponsibilityConsequence[]): ConflictDetails {
   const projects = consequences.flatMap((c) => c.details.projects ?? []);
   const protoWorks = consequences.flatMap((c) => c.details.protoWorks ?? []);
+  const qualityOrders = consequences.flatMap((c) => c.details.qualityOrders ?? []);
   return {
     ...(projects.length > 0 ? { projects } : {}),
     ...(protoWorks.length > 0 ? { protoWorks } : {}),
+    ...(qualityOrders.length > 0 ? { qualityOrders } : {}),
   };
 }
 
@@ -255,7 +282,7 @@ export async function deactivateUser(actor: Actor, targetId: string, force = fal
   if (consequences.length > 0 && !force) {
     throw new ConflictError(
       consequencesMessage("deactivate this user", consequences) +
-        ' Confirm "Deactivate anyway" to proceed - the Project(s)/Proto Work above will be flagged or reassigned automatically.',
+        ' Confirm "Deactivate anyway" to proceed - the Project(s)/Proto Work/Quality Order above will be flagged or reassigned automatically.',
       mergeDetails(consequences),
     );
   }
@@ -275,6 +302,19 @@ export async function deactivateUser(actor: Actor, targetId: string, force = fal
         );
         const reset = await protoWorkRepository.resetToQueued(pw.id, tx);
         await notificationService.notifyProtoWorkReassignmentNeeded(tx, actor, pw.id, pw.code, reset.projectId);
+      }
+
+      // ADR 0020 point 4: no reset here - there's no "unassigned"
+      // QualityOrderStatus to put the row back into the way resetToQueued
+      // does for a ProtoWork, so `QualityOrder.assignedMerchandiserId` is
+      // left exactly as it is (the live REASSIGN_MERCHANDISER task is what
+      // surfaces the gap, computed from `isActive`, not from this reset).
+      // Re-queried fresh here, inside the transaction, same "recompute,
+      // never trust an echo" discipline `force` already uses for the
+      // consequence list itself.
+      const merchandiserQualityOrders = await qualityOrderRepository.findManyAssignedTo(targetId, null, tx);
+      for (const qo of merchandiserQualityOrders) {
+        await notificationService.notifyMerchandiserReassignmentNeeded(tx, actor, qo.id, qo.code, qo.projectId);
       }
 
       await forcedDeactivationRepository.create(

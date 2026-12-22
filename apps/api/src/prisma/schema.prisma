@@ -96,6 +96,26 @@ model User {
   forcedDeactivations           ForcedDeactivation[]         @relation("ForcedDeactivationTarget")
   forcedDeactivationsIssued     ForcedDeactivation[]         @relation("ForcedDeactivationActor")
 
+  // Slice C (ADR 0020) - QA resource master, Quality Order (Stage 6), Shipping.
+  qaResourcesCreated                   QaResourceMaster[]                          @relation("QaResourceCreator")
+  qualityOrderAssignedTo               QualityOrder[]                              @relation("QualityOrderMerchandiser")
+  qualityOrderMerchandiserReassignedBy QualityOrder[]                              @relation("QualityOrderMerchandiserReassigner")
+  qualityOrderQaAssignments            QualityOrder[]                              @relation("QualityOrderQaAssigner")
+  qualityOrderInspectionsEntered       QualityOrder[]                              @relation("QualityOrderInspectionEnteredBy")
+  qualityOrderSubmissions              QualityOrder[]                              @relation("QualityOrderSubmittedBy")
+  qualityOrderProductDesignerDecisions QualityOrder[]                              @relation("QualityOrderProductDesignerDecider")
+  qualityOrderPmoDecisions             QualityOrder[]                              @relation("QualityOrderPmoDecider")
+  qualityOrderReviewHistoryQaAssigned  QualityOrderReviewHistory[]                 @relation("QOHistoryQaAssigner")
+  qualityOrderReviewHistoryInspected   QualityOrderReviewHistory[]                 @relation("QOHistoryInspectionEnteredBy")
+  qualityOrderReviewHistorySubmitted   QualityOrderReviewHistory[]                 @relation("QOHistorySubmittedBy")
+  qualityOrderReviewHistoryPdDecided   QualityOrderReviewHistory[]                 @relation("QOHistoryProductDesignerDecider")
+  qualityOrderReviewHistoryPmoDecided  QualityOrderReviewHistory[]                 @relation("QOHistoryPmoDecider")
+  qualityOrderReviewHistoryClosed      QualityOrderReviewHistory[]                 @relation("QOHistoryClosedBy")
+  qualityOrderUpdatesAuthored          QualityOrderUpdate[]                        @relation("QualityOrderUpdateAuthor")
+  qualityOrderReassignmentsFor         QualityOrderMerchandiserAssignmentHistory[] @relation("QOMerchandiserAssignmentHistoryMerchandiser")
+  qualityOrderReassignmentsBy          QualityOrderMerchandiserAssignmentHistory[] @relation("QOMerchandiserAssignmentHistoryActor")
+  shippingCompletions                  Shipping[]                                  @relation("ShippingCompleter")
+
   @@map("users")
 }
 
@@ -194,6 +214,10 @@ model Project {
   members       ProjectMember[]
   memberHistory ProjectMemberHistory[]
   statusHistory ProjectStatusHistory[]
+
+  // Slice C (ADR 0020).
+  qualityOrders QualityOrder[]
+  shipping      Shipping[]
 
   @@map("projects")
 }
@@ -358,7 +382,17 @@ model Attachment {
   protoRequestId String?       @unique @map("proto_request_id") @db.Uuid
   protoRequest   ProtoRequest? @relation("ProtoRequestPo", fields: [protoRequestId], references: [id], onDelete: Restrict)
 
+  // Slice C (ADR 0020): a Quality Order's inspection report file(s) (step 26).
+  // Not @unique - many files, across many rework rounds, can belong to one
+  // Quality Order; `qualityOrderRound` attributes each to the exact round it
+  // was taken during, so a file is never moved or duplicated once that round
+  // closes (see QualityOrderReviewHistory).
+  qualityOrderId    String?       @map("quality_order_id") @db.Uuid
+  qualityOrder      QualityOrder? @relation(fields: [qualityOrderId], references: [id], onDelete: Restrict)
+  qualityOrderRound Int?          @map("quality_order_round")
+
   @@index([techPackVersionId])
+  @@index([qualityOrderId])
   @@map("attachments")
 }
 
@@ -553,6 +587,11 @@ model ProtoWork {
   deliveryConfirmations        ProtoWorkDeliveryConfirmation[]
   updates                      ProtoWorkUpdate[]
   protoWorkAssignmentHistories ProtoWorkAssignmentHistory[]
+  // Slice C (ADR 0020): auto-created the instant this ProtoWork is
+  // completed - nullable on QualityOrder's own side (point 5, Bulk-
+  // readiness: a QualityOrder belongs to exactly one of protoWorkId or a
+  // future bulkWorkId), so this back-relation is optional too.
+  qualityOrder                 QualityOrder?
 
   @@index([projectId])
   @@map("proto_work")
@@ -692,5 +731,312 @@ enum NotificationType {
   // signal for something this disruptive.
   PROTO_WORK_REASSIGNMENT_NEEDED
 
+  // Slice C (ADR 0020): Quality Order (Stage 6) / Shipping.
+  QUALITY_ORDER_SUBMITTED
+  QUALITY_ORDER_REWORK
+  QUALITY_ORDER_APPROVED
+  SHIPPING_COMPLETED
+  // A forced deactivation of the Merchandiser assigned to an open Quality
+  // Order/incomplete Shipping - unlike PROTO_WORK_REASSIGNMENT_NEEDED,
+  // nothing is reset (no "unassigned" QualityOrderStatus exists), but losing
+  // the one person who could act on it is still disruptive enough to notify
+  // on, not just leave to the live REASSIGN_MERCHANDISER task.
+  MERCHANDISER_REASSIGNMENT_NEEDED
+
   @@map("notification_type")
+}
+
+// =============================================================================
+// Slice C (ADR 0020) - QA resource master, Quality Order (Stage 6), Shipping.
+// Same onDelete: Restrict standing rule as the rest of this domain (ADR 0006
+// point 9), except the one hand-written CHECK constraint noted below, which
+// Prisma has no primitive for.
+// =============================================================================
+
+enum QaInspectionResult {
+  PASS
+  FAIL
+
+  @@map("qa_inspection_result")
+}
+
+// Point 2 of ADR 0020: a deliberate departure from this domain's usual
+// "nullable fields, not a status enum" convention (TechPack/ProtoRequest both
+// avoid one) - justified here specifically because, unlike those two, this
+// entity loops (REWORK back to an inspection step) rather than moving
+// strictly forward, and a loop is exactly what a derived-from-nullable-
+// fields state can't express once the same field (inspectionResult) gets
+// written more than once across the row's life.
+enum QualityOrderStatus {
+  AWAITING_QA
+  INSPECTED
+  SUBMITTED
+  REWORK
+  APPROVED
+
+  @@map("quality_order_status")
+}
+
+// Which of the two ways a round can close into REWORK produced a given
+// QualityOrderReviewHistory row - SOP silent, this ADR's own judgment call
+// (see QualityOrder.status's own doc comment).
+enum QualityOrderReworkTrigger {
+  INSPECTION_FAILED
+  PRODUCT_DESIGNER_REJECTED
+  PMO_REJECTED
+
+  @@map("quality_order_rework_trigger")
+}
+
+// Master data, not a `users` row (ADR 0006 point 7) - mirrors
+// ManufacturerMaster field-for-field (ADR 0015 point 1), including the
+// deliberate absence of a `code` (the SOP's own §12 traceability table names
+// one for every lifecycle record and not for a QA resource). Deactivated,
+// never deleted while any QualityOrder references it.
+model QaResourceMaster {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String
+  contactName  String?  @map("contact_name")
+  contactEmail String?  @map("contact_email")
+  contactPhone String?  @map("contact_phone")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdById  String   @map("created_by") @db.Uuid
+  createdBy    User     @relation("QaResourceCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  // Built with real unique columns from day one, unlike ManufacturerMaster's
+  // own retrofit (ADR 0018 N5) - this table has zero existing rows, so there
+  // is nothing to merge and no duplicate-check migration step is needed.
+  nameKey         String  @unique @map("name_key")
+  contactEmailKey String? @unique @map("contact_email_key")
+
+  qualityOrders             QualityOrder[]
+  qualityOrderReviewHistory QualityOrderReviewHistory[]
+
+  @@map("qa_resource_masters")
+}
+
+// Stage 6's output - one row per completed ProtoWork (point 4 of ADR 0020
+// widens this; Slice D's BulkWork will too, point 5). Created inside
+// protoWorkService.completeProtoWork's own transaction, AWAITING_QA,
+// qaResourceId null. All per-round fields are nullable-plus-timestamp
+// (ADR 0006's shape), reset at the REWORK boundary except
+// qaResourceId/AssignedAt/AssignedById - see QualityOrderReviewHistory for
+// every round this resets off of.
+model QualityOrder {
+  id        String  @id @default(uuid()) @db.Uuid
+  code      String  @unique @default(dbgenerated("format_code('QO'::text, nextval('qo_code_seq'::regclass))"))
+  projectId String  @map("project_id") @db.Uuid
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Restrict)
+
+  // Point 5 (Bulk-readiness, §12 open question 2): exactly one of these two
+  // is ever set - enforced by a hand-written CHECK constraint in the
+  // migration SQL (Prisma has no native primitive for one; same "opaque to
+  // Prisma's own diffing" category as the dbgenerated() sequences below).
+  // bulkWorkId is a bare scalar column with no Prisma relation yet -
+  // BulkWork isn't a model (Slice D isn't started) - always null today.
+  protoWorkId String?    @unique @map("proto_work_id") @db.Uuid
+  protoWork   ProtoWork? @relation(fields: [protoWorkId], references: [id], onDelete: Restrict)
+  bulkWorkId  String?    @unique @map("bulk_work_id") @db.Uuid
+
+  status       QualityOrderStatus @default(AWAITING_QA)
+  currentRound Int                @default(1) @map("current_round")
+
+  // Stage 6 ownership (ADR 0020 point 4) - seeded from protoWork.
+  // assignedMerchandiserId at creation (value only), *not* read live through
+  // ProtoWork from then on - fixes a real gap where a forced deactivation's
+  // ProtoWork-reset logic never fires once that ProtoWork is COMPLETED, which
+  // would otherwise strand an open Quality Order/Shipping pointing at an
+  // account that can no longer act. merchandiserAssignedAt/ById stay null
+  // until the first explicit PMO reassign-merchandiser call - null means
+  // "still the value inherited from Proto Work," same shape
+  // ProtoWork.currentDeliveryDate already uses for its own seed from
+  // ProtoRequest.agreedDeliveryDate.
+  assignedMerchandiserId   String?   @map("assigned_merchandiser_id") @db.Uuid
+  assignedMerchandiser     User?     @relation("QualityOrderMerchandiser", fields: [assignedMerchandiserId], references: [id], onDelete: Restrict)
+  merchandiserAssignedAt   DateTime? @map("merchandiser_assigned_at")
+  merchandiserAssignedById String?   @map("merchandiser_assigned_by") @db.Uuid
+  merchandiserAssignedBy   User?     @relation("QualityOrderMerchandiserReassigner", fields: [merchandiserAssignedById], references: [id], onDelete: Restrict)
+
+  // Step 25 - reassignable any time before SUBMITTED; *not* cleared at the
+  // REWORK boundary (ADR 0020 point 2b: "re-inspection, same or different QA
+  // resource" reads as the current assignment carrying over as a default).
+  qaResourceId           String?           @map("qa_resource_id") @db.Uuid
+  qaResource             QaResourceMaster? @relation(fields: [qaResourceId], references: [id], onDelete: Restrict)
+  qaResourceAssignedAt   DateTime?         @map("qa_resource_assigned_at")
+  qaResourceAssignedById String?           @map("qa_resource_assigned_by") @db.Uuid
+  qaResourceAssignedBy   User?             @relation("QualityOrderQaAssigner", fields: [qaResourceAssignedById], references: [id], onDelete: Restrict)
+
+  // Step 26 - a FAIL here moves straight to REWORK (no submission possible,
+  // enforced structurally: `submit` only succeeds from INSPECTED, and FAIL
+  // never reaches it). Report attachments are Attachment rows with
+  // qualityOrderId/qualityOrderRound set, not a column here.
+  inspectionResult      QaInspectionResult? @map("inspection_result")
+  inspectionNotes       String?             @map("inspection_notes")
+  inspectionEnteredAt   DateTime?           @map("inspection_entered_at")
+  inspectionEnteredById String?             @map("inspection_entered_by") @db.Uuid
+  inspectionEnteredBy   User?               @relation("QualityOrderInspectionEnteredBy", fields: [inspectionEnteredById], references: [id], onDelete: Restrict)
+
+  // Step 27.
+  submittedAt   DateTime? @map("submitted_at")
+  submittedById String?   @map("submitted_by") @db.Uuid
+  submittedBy   User?     @relation("QualityOrderSubmittedBy", fields: [submittedById], references: [id], onDelete: Restrict)
+
+  // The SOP's required dual sign-off (§13) - two independent decisions
+  // against the same submission, both reusing ApprovalDecision (ADR 0006's
+  // own Consequences note already anticipated reusing it a second time).
+  // `Shipping` cannot exist until both read APPROVED - no runtime guard to
+  // forget, the hard rule is unreachable by construction.
+  productDesignerDecision    ApprovalDecision? @map("product_designer_decision")
+  productDesignerDecidedAt   DateTime?         @map("product_designer_decided_at")
+  productDesignerDecidedById String?           @map("product_designer_decided_by") @db.Uuid
+  productDesignerDecidedBy   User?             @relation("QualityOrderProductDesignerDecider", fields: [productDesignerDecidedById], references: [id], onDelete: Restrict)
+  productDesignerNotes       String?           @map("product_designer_notes")
+
+  pmoDecision    ApprovalDecision? @map("pmo_decision")
+  pmoDecidedAt   DateTime?         @map("pmo_decided_at")
+  pmoDecidedById String?           @map("pmo_decided_by") @db.Uuid
+  pmoDecidedBy   User?             @relation("QualityOrderPmoDecider", fields: [pmoDecidedById], references: [id], onDelete: Restrict)
+  pmoNotes       String?           @map("pmo_notes")
+
+  // Rework (point 2b) - current state only, set/updatable while status ===
+  // REWORK; see QualityOrderReviewHistory for every past round's own copy.
+  // Future-only per the existing business-timezone rule (ADR 0015 U4).
+  reworkExpectedReinspectionDate DateTime? @map("rework_expected_reinspection_date") @db.Date
+
+  // Terminal - set the instant both decisions above read APPROVED, in the
+  // same transaction that creates Shipping.
+  completedAt DateTime? @map("completed_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  reviewHistory             QualityOrderReviewHistory[]
+  updates                   QualityOrderUpdate[]
+  merchandiserReassignments QualityOrderMerchandiserAssignmentHistory[]
+  attachments               Attachment[]
+  shipping                  Shipping?
+
+  @@index([projectId])
+  @@map("quality_orders")
+}
+
+// A round archive, not a per-decision log - one row per round that closes
+// into REWORK (never written for a round that reaches APPROVED, since that's
+// terminal and nothing about it is reset). Snapshots every field
+// QualityOrder's own reset (point 2b) is about to clear, so nothing - who
+// inspected it, what the result was, either decision (including one that was
+// APPROVED and is being superseded by the other's rejection) - is ever lost.
+// Same "current-state columns + paired append-only history table" shape as
+// ProjectMember/ProjectMemberHistory, just snapshotting a wider set of
+// columns per row than any prior use of that shape.
+model QualityOrderReviewHistory {
+  id             String       @id @default(uuid()) @db.Uuid
+  qualityOrderId String       @map("quality_order_id") @db.Uuid
+  qualityOrder   QualityOrder @relation(fields: [qualityOrderId], references: [id], onDelete: Restrict)
+  roundNumber    Int          @map("round_number")
+
+  qaResourceId           String?           @map("qa_resource_id") @db.Uuid
+  qaResource             QaResourceMaster? @relation(fields: [qaResourceId], references: [id], onDelete: Restrict)
+  qaResourceAssignedAt   DateTime?         @map("qa_resource_assigned_at")
+  qaResourceAssignedById String?           @map("qa_resource_assigned_by") @db.Uuid
+  qaResourceAssignedBy   User?             @relation("QOHistoryQaAssigner", fields: [qaResourceAssignedById], references: [id], onDelete: Restrict)
+
+  inspectionResult      QaInspectionResult? @map("inspection_result")
+  inspectionNotes       String?             @map("inspection_notes")
+  inspectionEnteredAt   DateTime?           @map("inspection_entered_at")
+  inspectionEnteredById String?             @map("inspection_entered_by") @db.Uuid
+  inspectionEnteredBy   User?               @relation("QOHistoryInspectionEnteredBy", fields: [inspectionEnteredById], references: [id], onDelete: Restrict)
+
+  submittedAt   DateTime? @map("submitted_at")
+  submittedById String?   @map("submitted_by") @db.Uuid
+  submittedBy   User?     @relation("QOHistorySubmittedBy", fields: [submittedById], references: [id], onDelete: Restrict)
+
+  productDesignerDecision    ApprovalDecision? @map("product_designer_decision")
+  productDesignerDecidedAt   DateTime?         @map("product_designer_decided_at")
+  productDesignerDecidedById String?           @map("product_designer_decided_by") @db.Uuid
+  productDesignerDecidedBy   User?             @relation("QOHistoryProductDesignerDecider", fields: [productDesignerDecidedById], references: [id], onDelete: Restrict)
+  productDesignerNotes       String?           @map("product_designer_notes")
+
+  pmoDecision    ApprovalDecision? @map("pmo_decision")
+  pmoDecidedAt   DateTime?         @map("pmo_decided_at")
+  pmoDecidedById String?           @map("pmo_decided_by") @db.Uuid
+  pmoDecidedBy   User?             @relation("QOHistoryPmoDecider", fields: [pmoDecidedById], references: [id], onDelete: Restrict)
+  pmoNotes       String?           @map("pmo_notes")
+
+  reworkExpectedReinspectionDate DateTime? @map("rework_expected_reinspection_date") @db.Date
+
+  // Which of the two triggers (a FAIL inspection, or either party's
+  // rejection) closed this round, and why - `reworkReason` is the rejecting
+  // party's typed reason (required via ConfirmDialog for a rejection); null
+  // for INSPECTION_FAILED, where inspectionNotes already carries the "why".
+  reworkTrigger    QualityOrderReworkTrigger @map("rework_trigger")
+  reworkReason     String?                   @map("rework_reason")
+  reworkClosedAt   DateTime                  @default(now()) @map("rework_closed_at")
+  reworkClosedById String                    @map("rework_closed_by") @db.Uuid
+  reworkClosedBy   User                      @relation("QOHistoryClosedBy", fields: [reworkClosedById], references: [id], onDelete: Restrict)
+
+  @@index([qualityOrderId])
+  @@map("quality_order_review_history")
+}
+
+// Step 21's analogue for Stage 6 - the same scoped-functional-table shape as
+// ProtoWorkUpdate, not the generic `comments` table ADR 0004 deferred.
+model QualityOrderUpdate {
+  id             String       @id @default(uuid()) @db.Uuid
+  qualityOrderId String       @map("quality_order_id") @db.Uuid
+  qualityOrder   QualityOrder @relation(fields: [qualityOrderId], references: [id], onDelete: Restrict)
+  authorId       String       @map("author_id") @db.Uuid
+  author         User         @relation("QualityOrderUpdateAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+  body           String
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  @@index([qualityOrderId])
+  @@map("quality_order_updates")
+}
+
+// Append-only, paired with QualityOrder's own assignedMerchandiserId/
+// AssignedAt/ById current-state columns - one row per explicit PMO
+// reassign-merchandiser call (the initial seed from ProtoWork at creation is
+// not logged here, same reasoning ProtoWork.currentDeliveryDate's own
+// initial seed from ProtoRequest.agreedDeliveryDate isn't a
+// ProtoWorkDeliveryConfirmation row).
+model QualityOrderMerchandiserAssignmentHistory {
+  id             String       @id @default(uuid()) @db.Uuid
+  qualityOrderId String       @map("quality_order_id") @db.Uuid
+  qualityOrder   QualityOrder @relation(fields: [qualityOrderId], references: [id], onDelete: Restrict)
+  merchandiserId String       @map("merchandiser_id") @db.Uuid
+  merchandiser   User         @relation("QOMerchandiserAssignmentHistoryMerchandiser", fields: [merchandiserId], references: [id], onDelete: Restrict)
+  reassignedById String       @map("reassigned_by") @db.Uuid
+  reassignedBy   User         @relation("QOMerchandiserAssignmentHistoryActor", fields: [reassignedById], references: [id], onDelete: Restrict)
+  reassignedAt   DateTime     @default(now()) @map("reassigned_at")
+
+  @@index([qualityOrderId])
+  @@map("quality_order_merchandiser_assignment_history")
+}
+
+// Stage 6's final output - one row per QualityOrder that reaches APPROVED,
+// auto-created in the same transaction completedAt is set on it. All fields
+// nullable until step 29's one completing action sets courier/trackingNumber/
+// expectedDeliveryDate/completedAt together. "Completed" means exactly that
+// data-entry step - receiving and reviewing the physical sample is SOP §11
+// (Stage 7, Sample Review), Slice D's, not modeled or implied here.
+model Shipping {
+  id             String       @id @default(uuid()) @db.Uuid
+  code           String       @unique @default(dbgenerated("format_code('SHP'::text, nextval('shp_code_seq'::regclass))"))
+  projectId      String       @map("project_id") @db.Uuid
+  project        Project      @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  qualityOrderId String       @unique @map("quality_order_id") @db.Uuid
+  qualityOrder   QualityOrder @relation(fields: [qualityOrderId], references: [id], onDelete: Restrict)
+
+  courier              String?
+  trackingNumber       String?   @map("tracking_number")
+  expectedDeliveryDate DateTime? @map("expected_delivery_date") @db.Date
+  completedAt          DateTime? @map("completed_at")
+  completedById        String?   @map("completed_by") @db.Uuid
+  completedBy          User?     @relation("ShippingCompleter", fields: [completedById], references: [id], onDelete: Restrict)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([projectId])
+  @@map("shipping")
 }
