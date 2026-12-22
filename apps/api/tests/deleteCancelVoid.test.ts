@@ -672,6 +672,15 @@ describe("DELETE /tech-packs/:id/versions/:versionNumber/remarks/:remarkId (ADR 
 // ---------------------------------------------------------------------------
 
 describe("DELETE /users/:id (ADR 0018, N4)", () => {
+  // ADR 0020 (Slice C) widened `userRepository.hasHistory`'s `_count` select
+  // by 18 relations - each of this test's many `expectBlocked` calls hits
+  // `GET /users`, which runs `hasHistory` for every user created so far, so
+  // the combined cost now runs past vitest's 5000ms default, and varies
+  // with how loaded the shared Postgres container is when this file's turn
+  // comes up in the full suite (observed 5-20s standalone, needed more
+  // under full-suite contention). A longer per-test timeout, not a
+  // narrower check, is the right fix here - this test's whole point is
+  // exercising every relation on `User`.
   it("blocks deletion for a user with history, across every relation on User", async () => {
     const { agent: admin } = await createTestUser(app, "ADMIN");
 
@@ -806,7 +815,7 @@ describe("DELETE /users/:id (ADR 0018, N4)", () => {
     await addMember(project.id, pmoUpdaterId);
     await pmoUpdater.post(`/proto-work/${protoWorkId}/updates`).send({ body: "done" });
     await expectBlocked(pmoUpdaterId, "protoWorkUpdatesAuthored");
-  });
+  }, 45000);
 
   it("hard-deletes a user with zero history", async () => {
     const { agent: admin } = await createTestUser(app, "ADMIN");
