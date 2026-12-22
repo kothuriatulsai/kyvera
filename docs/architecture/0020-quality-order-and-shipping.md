@@ -6,9 +6,13 @@ Proposed, 2026-12-23 (Slice C). **Revised same day**, before any code was
 written, after review raised five issues with the first draft (lost data on
 rejection, a missing FAIL/rework path, an ownership gap once a Proto Work
 completes, no room for the Bulk cycle, and an underspecified "shipped"
-meaning). Not implemented yet - this ADR lands on its own, before any
-schema/service/route code, per the precedent ADR 0019 set ("Phase 0... lands
-first, on its own, before any of the phases in Consequences begin").
+meaning). Phase 0 (this document) landed on its own first, per the
+precedent ADR 0019 set. **Implementation underway** (Phase 1, API): the
+data model, QA resource master, the Quality Order status machine/rework
+loop/dual sign-off, Shipping, the point 4 ownership fix and its ADR 0019
+row 1 amendment, and the point 4a amendment to ADR 0018's cancel guard are
+built and tested; the migration backfill (point consequences) is still
+ahead.
 
 ## Context
 
@@ -296,6 +300,38 @@ task alone isn't enough signal" than to the three quiet ones, even though
 the mechanics (no reset, pointer left as-is) still differ from that
 notification's own trigger.
 
+### 4a. Amends ADR 0018's Project-cancel guard too
+
+Found while implementing point 4: `projectService.cancelProject`'s existing
+guard (ADR 0018, D1) blocks cancellation while any unconfirmed `ProtoRequest`
+or uncompleted `ProtoWork` exists, on the reasoning that a confirmed
+manufacturer order or active Proto Work is an external commitment that has
+to be properly closed out first, not vanished out from under whoever's
+relying on it (`assertProjectActive`'s freeze would otherwise silently
+strand it). That reasoning applies just as much to an open `QualityOrder` -
+a QA inspector engaged, or an `APPROVED` one awaiting shipment - and the
+existing guard has no way to know about it: once a Project's `ProtoWork` is
+`COMPLETED`, the guard's own "uncompleted Proto Work" check already reads
+`false`, even though the Quality Order it produced can easily still be wide
+open.
+
+**Amends ADR 0018's cancel rule**: `cancelProject` gains a third check
+alongside the existing two, using `qualityOrderRepository.
+findManyOpenByProject` (point 4's own `openWhere`, already unifying "not
+`APPROVED` yet" and "`APPROVED` but `Shipping` incomplete" into one query) -
+named in the same 409 message, the same "parts.join" shape the existing two
+checks already use. No structured `ConflictDetails` payload is added here
+(the existing unconfirmed-Proto-Request/uncompleted-Proto-Work checks don't
+carry one either - this stays consistent with them rather than making this
+one check an exception). Proven end to end by extending the existing
+"blocks cancellation while..." test to drive a Proto Work to completion,
+confirm the now-auto-created Quality Order itself still blocks cancellation,
+and resolve it (dual sign-off, then `Shipping.complete`) before cancellation
+is allowed to succeed - the same chain `deleteCancelVoid.test.ts`'s and
+`protoWork.test.ts`'s own N7/N4 tests needed extending for, once completing
+a Proto Work stopped being the last word on "is this Merchandiser still
+responsible for something" (point 4, above).
+
 ### 5. Bulk-readiness (§12, open question 2)
 
 §12's traceability table links Quality Order to "the completed Proto Work
@@ -437,6 +473,9 @@ part of "is this Project's last Designer still needed."
   widens per point 4 - new query for open-QualityOrder/incomplete-Shipping
   assigned to the target user, folded into both the default-block 409 and
   (as a no-op, task-only) the `force: true` path.
+- `services/projectService.ts`: `assertNotResponsibleForUnfinishedWork`
+  (N7's `removeMember` guard) gets the identical widening, Project-scoped;
+  `cancelProject` gains the point 4a amendment to ADR 0018's own guard.
 - `services/taskService.ts`, `notificationService.ts`: new functions per
   point 8.
 - `lib/deliveryDate.ts`/`businessClock.ts`: reused as-is for
@@ -456,7 +495,10 @@ part of "is this Project's last Designer still needed."
   service-level check; the migration backfill creates exactly one
   `QualityOrder` per pre-existing `COMPLETED` `ProtoWork` lacking one, and
   is idempotent if run twice (no duplicate created for a `ProtoWork` that
-  already has one, including one created by a prior run of itself).
+  already has one, including one created by a prior run of itself);
+  `cancelProject` still 409s once a Proto Work completes, naming the
+  auto-created Quality Order, and only succeeds once it's fully resolved
+  (point 4a).
 
 ## Alternatives considered
 
