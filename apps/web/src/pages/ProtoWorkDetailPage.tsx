@@ -1,7 +1,8 @@
 import { Link, useParams } from 'react-router'
-import type { ProtoRequest, ProtoWork } from '@kyvera/shared-types'
+import type { ProtoRequest, ProtoWork, QualityOrder } from '@kyvera/shared-types'
 import { fetchProtoRequest } from '../api/protoRequests'
 import { fetchProtoWork } from '../api/protoWork'
+import { fetchQualityOrderList } from '../api/qualityOrders'
 import { useAuth } from '../auth/useAuth'
 import { AsyncView } from '../components/AsyncView'
 import { AssignMerchandiserControl } from '../components/AssignMerchandiserControl'
@@ -15,6 +16,12 @@ import { canAssignMerchandiser, canCompleteProtoWork, canPostProtoWorkUpdate, ca
 interface ProtoWorkDetail {
   protoWork: ProtoWork
   protoRequest: ProtoRequest
+  /** ADR 0020: ProtoWork's own response has no qualityOrder field, so this
+   * is found client-side from the Project's own Quality Order list - the
+   * same "no API change needed, just a second fetch" shape every other
+   * cross-link on this page already uses. Null until the Proto Work
+   * completes (Stage 6's auto-create, same transaction as that). */
+  qualityOrder: QualityOrder | null
 }
 
 // ProtoWork's own response has no manufacturer/agreedDeliveryDate - those
@@ -25,7 +32,9 @@ interface ProtoWorkDetail {
 async function loadDetail(id: string): Promise<ProtoWorkDetail> {
   const protoWork = await fetchProtoWork(id)
   const protoRequest = await fetchProtoRequest(protoWork.protoRequestId)
-  return { protoWork, protoRequest }
+  const qualityOrders = await fetchQualityOrderList(protoWork.projectId)
+  const qualityOrder = qualityOrders.find((qo) => qo.protoWorkId === protoWork.id) ?? null
+  return { protoWork, protoRequest, qualityOrder }
 }
 
 export function ProtoWorkDetailPage() {
@@ -39,7 +48,7 @@ export function ProtoWorkDetailPage() {
         <Link to="/proto-work">← Work Queue</Link>
       </p>
       <AsyncView state={state}>
-        {({ protoWork, protoRequest }) => {
+        {({ protoWork, protoRequest, qualityOrder }) => {
           const role = session?.user.role
           const actorId = session?.user.id ?? ''
           const showAssign = role !== undefined && canAssignMerchandiser(role, protoWork)
@@ -112,6 +121,12 @@ export function ProtoWorkDetailPage() {
                   </div>
                 )}
               </dl>
+
+              {qualityOrder && (
+                <p>
+                  <Link to={`/quality-orders/${qualityOrder.id}`}>View {qualityOrder.code}</Link>
+                </p>
+              )}
 
               {showAssign && <AssignMerchandiserControl protoWork={protoWork} onChanged={reload} />}
 
