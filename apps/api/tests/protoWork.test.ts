@@ -634,14 +634,25 @@ describe("N7: removing a Project member blocked while they're the assigned Merch
     expect(res.status).toBe(204);
   });
 
-  it("allows removal again once the Proto Work is completed", async () => {
+  it("still blocks removal once the Proto Work is completed, by its auto-created Quality Order (ADR 0020); clears once that's reassigned too", async () => {
     const { pmo, merchandiser, merchandiserId, project, protoWorkId } = await setUpQueuedProtoWork();
     await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId });
     expect((await pmo.post(`/projects/${project.id}/members/${merchandiserId}/remove`)).status).toBe(409);
 
     expect((await merchandiser.post(`/proto-work/${protoWorkId}/complete`)).status).toBe(201);
-    const res = await pmo.post(`/projects/${project.id}/members/${merchandiserId}/remove`);
+    // ADR 0020 point 4's amendment to this same guard: completing the Proto
+    // Work is no longer enough on its own - it auto-created a Quality
+    // Order, itself now an open "someone is responsible" pointer.
+    const stillBlocked = await pmo.post(`/projects/${project.id}/members/${merchandiserId}/remove`);
+    expect(stillBlocked.status).toBe(409);
 
+    const qualityOrders = await pmo.get(`/quality-orders?projectId=${project.id}`);
+    const qualityOrderId = qualityOrders.body[0].id as string;
+    const { id: otherMerchandiserId } = await createTestUser(app, "MERCHANDISER", "merchandiser3");
+    await addMember(project.id, otherMerchandiserId);
+    await pmo.post(`/quality-orders/${qualityOrderId}/reassign-merchandiser`).send({ merchandiserId: otherMerchandiserId });
+
+    const res = await pmo.post(`/projects/${project.id}/members/${merchandiserId}/remove`);
     expect(res.status).toBe(204);
   });
 

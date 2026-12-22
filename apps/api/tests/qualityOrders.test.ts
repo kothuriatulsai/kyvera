@@ -122,6 +122,19 @@ async function setUpQualityOrder(): Promise<Fixture> {
   };
 }
 
+// Drives a fixture's Quality Order all the way to APPROVED (both decisions),
+// returning the auto-created Shipping's id - shared by the Shipping tests
+// and the Project-cancel guard's own QO/Shipping case.
+async function approveQualityOrder(fx: Fixture): Promise<string> {
+  const qa = await createQaResource(fx.pmo);
+  await fx.merchandiser.post(`/quality-orders/${fx.qualityOrderId}/qa-resource`).send({ qaResourceId: qa.id });
+  await fx.merchandiser.post(`/quality-orders/${fx.qualityOrderId}/inspection-result`).field("outcome", "PASS");
+  await fx.merchandiser.post(`/quality-orders/${fx.qualityOrderId}/submit`);
+  await fx.designer.post(`/quality-orders/${fx.qualityOrderId}/decision`).send({ decision: "APPROVED" });
+  const approved = await fx.pmo.post(`/quality-orders/${fx.qualityOrderId}/decision`).send({ decision: "APPROVED" });
+  return approved.body.shipping.id as string;
+}
+
 describe("Quality Order auto-creation (ADR 0020)", () => {
   it("is created AWAITING_QA, seeded with the completed Proto Work's own assigned Merchandiser", async () => {
     const fx = await setUpQualityOrder();
@@ -432,5 +445,143 @@ describe("Quality Order status CHECK constraint (ADR 0020 point 5, Bulk-readines
       prisma.$executeRaw`INSERT INTO quality_orders (id, project_id, assigned_merchandiser_id)
         VALUES (gen_random_uuid(), ${fx.project.id}::uuid, ${fx.merchandiserId}::uuid)`,
     ).rejects.toThrow();
+  });
+});
+
+describe("POST /shipping/:id/complete (ADR 0020 point 7)", () => {
+  it("the assigned Merchandiser sets courier/tracking/expected delivery date in one call", async () => {
+    const fx = await setUpQualityOrder();
+    const shippingId = await approveQualityOrder(fx);
+
+    const res = await fx.merchandiser
+      .post(`/shipping/${shippingId}/complete`)
+      .send({ courier: "DHL", trackingNumber: "TRACK-123", expectedDeliveryDate: "2027-03-01" });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect(res.body.courier).toBe("DHL");
+    expect(res.body.trackingNumber).toBe("TRACK-123");
+    expect(res.body.expectedDeliveryDate).toContain("2027-03-01");
+    expect(res.body.completedAt).toBeTruthy();
+
+    // "Completed" is a data-entry fact only - it carries no field claiming
+    // the sample was received (ADR 0020 point 7; that's Slice D's Stage 7).
+    expect(Object.keys(res.body)).not.toContain("receivedAt");
+  });
+
+  it("409s once already completed", async () => {
+    const fx = await setUpQualityOrder();
+    const shippingId = await approveQualityOrder(fx);
+    await fx.merchandiser
+      .post(`/shipping/${shippingId}/complete`)
+      .send({ courier: "DHL", trackingNumber: "TRACK-1", expectedDeliveryDate: "2027-03-01" });
+
+    const res = await fx.merchandiser
+      .post(`/shipping/${shippingId}/complete`)
+      .send({ courier: "UPS", trackingNumber: "TRACK-2", expectedDeliveryDate: "2027-03-02" });
+    expect(res.status).toBe(409);
+  });
+
+  it("rejects a past-or-present expected delivery date, and forbids non-assigned actors", async () => {
+    const fx = await setUpQualityOrder();
+    const shippingId = await approveQualityOrder(fx);
+
+    const pastAttempt = await fx.merchandiser
+      .post(`/shipping/${shippingId}/complete`)
+      .send({ courier: "DHL", trackingNumber: "TRACK-1", expectedDeliveryDate: "2020-01-01" });
+    expect(pastAttempt.status).toBe(400);
+
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    expect(
+      (
+        await admin
+          .post(`/shipping/${shippingId}/complete`)
+          .send({ courier: "DHL", trackingNumber: "TRACK-1", expectedDeliveryDate: "2027-03-01" })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fx.pmo
+          .post(`/shipping/${shippingId}/complete`)
+          .send({ courier: "DHL", trackingNumber: "TRACK-1", expectedDeliveryDate: "2027-03-01" })
+      ).status,
+    ).toBe(403);
+  });
+
+  it("reassigning the Quality Order's Merchandiser also reassigns its Shipping", async () => {
+    const fx = await setUpQualityOrder();
+    const shippingId = await approveQualityOrder(fx);
+    const { agent: newMerchandiser, id: newMerchandiserId } = await createTestUser(app, "MERCHANDISER");
+    await addMember(fx.project.id, newMerchandiserId);
+    await fx.pmo.post(`/quality-orders/${fx.qualityOrderId}/reassign-merchandiser`).send({ merchandiserId: newMerchandiserId });
+
+    expect(
+      (
+        await fx.merchandiser
+          .post(`/shipping/${shippingId}/complete`)
+          .send({ courier: "DHL", trackingNumber: "TRACK-1", expectedDeliveryDate: "2027-03-01" })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await newMerchandiser
+          .post(`/shipping/${shippingId}/complete`)
+          .send({ courier: "DHL", trackingNumber: "TRACK-1", expectedDeliveryDate: "2027-03-01" })
+      ).status,
+    ).toBe(201);
+  });
+});
+
+// ADR 0020 point 4's amendment to ADR 0019 row 1: an open Quality Order
+// (or one APPROVED with an incomplete Shipping) is the same kind of
+// "someone is responsible" pointer an uncompleted Proto Work already is.
+describe("ADR 0019 row 1 widened for an open Quality Order (ADR 0020 point 4)", () => {
+  it("blocks removing the assigned Merchandiser from the Project's Team while a Quality Order is still open", async () => {
+    const fx = await setUpQualityOrder();
+
+    const res = await fx.pmo.post(`/projects/${fx.project.id}/members/${fx.merchandiserId}/remove`);
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain(fx.qualityOrderCode);
+    expect(res.body.qualityOrders?.[0]?.code).toBe(fx.qualityOrderCode);
+  });
+
+  it("blocks a plain deactivation, naming the Quality Order; force deactivation proceeds without resetting assignedMerchandiserId and notifies the Project's PMO", async () => {
+    const fx = await setUpQualityOrder();
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+
+    const blocked = await admin.post(`/users/${fx.merchandiserId}/deactivate`);
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error).toContain(fx.qualityOrderCode);
+    expect(blocked.body.qualityOrders?.[0]?.code).toBe(fx.qualityOrderCode);
+
+    const forced = await admin.post(`/users/${fx.merchandiserId}/deactivate`).send({ force: true });
+    expect(forced.status, JSON.stringify(forced.body)).toBe(200);
+
+    const qualityOrder = await fx.pmo.get(`/quality-orders/${fx.qualityOrderId}`);
+    expect(qualityOrder.body.assignedMerchandiserId).toBe(fx.merchandiserId);
+
+    const tasks = await fx.pmo.get("/me/tasks");
+    expect(
+      tasks.body.some(
+        (t: { type: string; qualityOrderId?: string }) => t.type === "REASSIGN_MERCHANDISER" && t.qualityOrderId === fx.qualityOrderId,
+      ),
+    ).toBe(true);
+
+    const notifications = await prisma.notification.findMany({ where: { recipientId: fx.pmoId } });
+    expect(notifications.some((n) => n.type === "MERCHANDISER_REASSIGNMENT_NEEDED" && n.link === `/quality-orders/${fx.qualityOrderId}`)).toBe(
+      true,
+    );
+  });
+
+  it("does not block deactivation once the Quality Order is APPROVED and its Shipping is completed", async () => {
+    const fx = await setUpQualityOrder();
+    const shippingId = await approveQualityOrder(fx);
+    await fx.merchandiser
+      .post(`/shipping/${shippingId}/complete`)
+      .send({ courier: "DHL", trackingNumber: "TRACK-1", expectedDeliveryDate: "2027-03-01" });
+
+    const { agent: admin } = await createTestUser(app, "ADMIN");
+    const res = await admin.post(`/users/${fx.merchandiserId}/deactivate`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
   });
 });

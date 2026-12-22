@@ -16,12 +16,14 @@ const app = createApp();
 const createdProjectIds: string[] = [];
 const createdTechPackIds: string[] = [];
 const createdManufacturerIds: string[] = [];
+const createdQaResourceIds: string[] = [];
 
 afterAll(async () => {
   await cleanupSopFixtures({
     projectIds: createdProjectIds,
     techPackIds: createdTechPackIds,
     manufacturerIds: createdManufacturerIds,
+    qaResourceIds: createdQaResourceIds,
   });
 });
 
@@ -103,7 +105,7 @@ describe("POST /projects/:id/cancel (ADR 0018, D1)", () => {
     expect(res.status).toBe(409);
   });
 
-  it("blocks cancellation while an unconfirmed Proto Request or uncompleted Proto Work exists, naming them", async () => {
+  it("blocks cancellation while an unconfirmed Proto Request, uncompleted Proto Work, or (ADR 0020) open Quality Order exists, naming them", async () => {
     const { agent: pmo } = await createTestUser(app, "PMO");
     const { agent: designer, id: designerId } = await createTestUser(app, "PRODUCT_DESIGNER");
     const { agent: engineering, id: engineeringId } = await createTestUser(app, "ENGINEERING");
@@ -141,10 +143,39 @@ describe("POST /projects/:id/cancel (ADR 0018, D1)", () => {
     expect(blockedUncompleted.body.error).toContain(confirmed.body.protoWork.code);
 
     await pmo.post(`/proto-work/${protoWorkId}/assign`).send({ merchandiserId });
-    await merchandiser.post(`/proto-work/${protoWorkId}/complete`);
+    const completed = await merchandiser.post(`/proto-work/${protoWorkId}/complete`);
+    const qualityOrderList = await pmo.get(`/quality-orders?projectId=${project.id}`);
+    const qualityOrderId = qualityOrderList.body[0].id as string;
+    const qualityOrderCode = qualityOrderList.body[0].code as string;
+    expect(completed.status, JSON.stringify(completed.body)).toBe(201);
+
+    // ADR 0020 amendment to ADR 0018's cancel rule: completing the Proto
+    // Work no longer clears this guard on its own - the auto-created
+    // Quality Order is itself an open external commitment now.
+    const blockedOpenQo = await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "Try yet again" });
+    expect(blockedOpenQo.status).toBe(409);
+    expect(blockedOpenQo.body.error).toContain(qualityOrderCode);
+
+    const qa = await pmo.post("/qa-resources").send({ name: `D1 QA ${randomUUID()}` });
+    createdQaResourceIds.push(qa.body.id);
+    await merchandiser.post(`/quality-orders/${qualityOrderId}/qa-resource`).send({ qaResourceId: qa.body.id });
+    await merchandiser.post(`/quality-orders/${qualityOrderId}/inspection-result`).field("outcome", "PASS");
+    await merchandiser.post(`/quality-orders/${qualityOrderId}/submit`);
+    await designer.post(`/quality-orders/${qualityOrderId}/decision`).send({ decision: "APPROVED" });
+    const approved = await pmo.post(`/quality-orders/${qualityOrderId}/decision`).send({ decision: "APPROVED" });
+    const shippingId = approved.body.shipping.id as string;
+
+    // APPROVED, but its Shipping isn't completed yet - still open.
+    const blockedIncompleteShipping = await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "Still not yet" });
+    expect(blockedIncompleteShipping.status).toBe(409);
+    expect(blockedIncompleteShipping.body.error).toContain(qualityOrderCode);
+
+    await merchandiser
+      .post(`/shipping/${shippingId}/complete`)
+      .send({ courier: "DHL", trackingNumber: "TRACK-1", expectedDeliveryDate: "2027-02-01" });
 
     const res = await pmo.post(`/projects/${project.id}/cancel`).send({ reason: "Now it works" });
-    expect(res.status).toBe(200);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
   });
 
   it("notifies every current member except the actor", async () => {
@@ -883,12 +914,19 @@ describe("POST /users/:id/deactivate (ADR 0018, N4) - the unfinished-ProtoWork p
     expect(res.body.error).toContain(protoWorkCode);
   });
 
-  it("allows deactivation once the Proto Work is completed", async () => {
+  it("still blocks deactivation once the Proto Work is completed, by its auto-created Quality Order (ADR 0020); force proceeds", async () => {
     const { agent: admin } = await createTestUser(app, "ADMIN");
     const { merchandiser, merchandiserId, protoWorkId } = await setUpAssignedProtoWork();
     await merchandiser.post(`/proto-work/${protoWorkId}/complete`);
 
-    expect((await admin.post(`/users/${merchandiserId}/deactivate`)).status).toBe(200);
+    // ADR 0020 point 4's amendment: completing the Proto Work is no longer
+    // enough on its own - it auto-created a Quality Order, itself now an
+    // open "someone is responsible" pointer, same severity class.
+    const blocked = await admin.post(`/users/${merchandiserId}/deactivate`);
+    expect(blocked.status).toBe(409);
+
+    const forced = await admin.post(`/users/${merchandiserId}/deactivate`).send({ force: true });
+    expect(forced.status, JSON.stringify(forced.body)).toBe(200);
   });
 });
 
