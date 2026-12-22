@@ -3,6 +3,9 @@ import type {
   Project,
   ProtoRequest,
   ProtoWork,
+  QaResourceMaster,
+  QualityOrder,
+  Shipping,
   TechPackDetail,
   TechPackListItem,
   TechPackRemark,
@@ -330,4 +333,99 @@ export function canCompleteProtoWork(
 export function canDeleteUser(role: UserRole, user: Pick<UserSummary, 'canDelete'>): boolean {
   if (role !== 'ADMIN') return false
   return user.canDelete
+}
+
+// ---------------------------------------------------------------------------
+// Slice C: QA resource master, Quality Order (Stage 6), Shipping (ADR 0020
+// in the API). Four of the gates below are ownership-restricted to the
+// specific Merchandiser assigned to the Quality Order itself - not
+// ProtoWork's own assignment, which can point at a different column by now
+// (ADR 0020 point 4) - no ADMIN carve-in, mirroring ADR 0015 point
+// 7/10's precedent for Proto Work. `decide` is PRODUCT_DESIGNER/PMO, no
+// ADMIN carve-out either (ADR 0009's reasoning - genuine dual sign-off).
+// `reassignQualityOrderMerchandiser` is PMO's own single-party operational
+// action and does carve ADMIN in, same as ProtoWork's assign/reassign.
+// ---------------------------------------------------------------------------
+
+/** PMO/ADMIN only, end to end (`/qa-resources`) - ADR 0020 point 1. */
+export function canManageQaResources(role: UserRole): boolean {
+  return role === 'PMO' || role === 'ADMIN'
+}
+
+/** ADR 0020: same PMO-or-ADMIN gate as every other QA resource action;
+ * `canDelete` is the API's own up-front check (never used on a Quality
+ * Order) - never offered speculatively. */
+export function canDeleteQaResource(role: UserRole, qaResource: Pick<QaResourceMaster, 'canDelete'>): boolean {
+  if (role !== 'PMO' && role !== 'ADMIN') return false
+  return qaResource.canDelete
+}
+
+type QualityOrderAssignment = Pick<QualityOrder, 'status' | 'assignedMerchandiserId'>
+
+function isAssignedQualityOrderMerchandiser(role: UserRole, actorId: string, qualityOrder: QualityOrderAssignment): boolean {
+  return role === 'MERCHANDISER' && qualityOrder.assignedMerchandiserId === actorId
+}
+
+/** Step 25 - reassignable any time before `SUBMITTED`/`APPROVED`. */
+export function canAssignQaResource(role: UserRole, actorId: string, qualityOrder: QualityOrderAssignment): boolean {
+  if (!isAssignedQualityOrderMerchandiser(role, actorId, qualityOrder)) return false
+  return qualityOrder.status !== 'SUBMITTED' && qualityOrder.status !== 'APPROVED'
+}
+
+/** Step 26 - allowed while `AWAITING_QA`/`INSPECTED`/`REWORK`; a `FAIL`
+ * outcome moves straight to `REWORK` (ADR 0020 point 2a), so this control
+ * never needs to be hidden for an already-failed result specifically. */
+export function canEnterInspectionResult(role: UserRole, actorId: string, qualityOrder: QualityOrderAssignment): boolean {
+  if (!isAssignedQualityOrderMerchandiser(role, actorId, qualityOrder)) return false
+  return qualityOrder.status === 'AWAITING_QA' || qualityOrder.status === 'INSPECTED' || qualityOrder.status === 'REWORK'
+}
+
+/** Step 27 - only once a PASS inspection result is recorded. */
+export function canSubmitQualityOrder(role: UserRole, actorId: string, qualityOrder: QualityOrderAssignment): boolean {
+  if (!isAssignedQualityOrderMerchandiser(role, actorId, qualityOrder)) return false
+  return qualityOrder.status === 'INSPECTED'
+}
+
+type QualityOrderDecisionState = Pick<QualityOrder, 'status' | 'productDesignerDecision' | 'pmoDecision'>
+
+/** §13's dual sign-off - each role clears only once `SUBMITTED` and its own
+ * decision slot is still empty, independent of the other's. */
+export function canDecideQualityOrder(role: UserRole, qualityOrder: QualityOrderDecisionState): boolean {
+  if (role !== 'PRODUCT_DESIGNER' && role !== 'PMO') return false
+  if (qualityOrder.status !== 'SUBMITTED') return false
+  return role === 'PRODUCT_DESIGNER' ? qualityOrder.productDesignerDecision === null : qualityOrder.pmoDecision === null
+}
+
+/** Rework (ADR 0020 point 2b, SOP silent) - only while `REWORK`. */
+export function canSetReinspectionDate(role: UserRole, actorId: string, qualityOrder: QualityOrderAssignment): boolean {
+  if (!isAssignedQualityOrderMerchandiser(role, actorId, qualityOrder)) return false
+  return qualityOrder.status === 'REWORK'
+}
+
+/** MERCHANDISER only (unlike Proto Work's own update thread, which also
+ * allows PMO/ENGINEERING) - the assignee only, not once `APPROVED`. */
+export function canPostQualityOrderUpdate(role: UserRole, actorId: string, qualityOrder: QualityOrderAssignment): boolean {
+  if (qualityOrder.status === 'APPROVED') return false
+  return isAssignedQualityOrderMerchandiser(role, actorId, qualityOrder)
+}
+
+/** ADR 0020 point 4: PMO/ADMIN, no status restriction - this exists
+ * specifically to fix a Quality Order/Shipping whose assigned Merchandiser
+ * was deactivated after their Proto Work had already completed, which can
+ * happen at any status, including after `APPROVED` while `Shipping` is
+ * still incomplete. */
+export function canReassignQualityOrderMerchandiser(role: UserRole): boolean {
+  return role === 'PMO' || role === 'ADMIN'
+}
+
+/** Step 29 - the Merchandiser assigned to the *Quality Order* (Shipping has
+ * no ownership column of its own, ADR 0020), while not yet completed. */
+export function canCompleteShipping(
+  role: UserRole,
+  actorId: string,
+  qualityOrder: Pick<QualityOrder, 'assignedMerchandiserId'>,
+  shipping: Pick<Shipping, 'completedAt'>,
+): boolean {
+  if (role !== 'MERCHANDISER' || qualityOrder.assignedMerchandiserId !== actorId) return false
+  return shipping.completedAt === null
 }
