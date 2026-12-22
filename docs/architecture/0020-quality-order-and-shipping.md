@@ -2,10 +2,13 @@
 
 ## Status
 
-Proposed, 2026-12-23 (Slice C). Not implemented yet - this ADR lands on its
-own, before any schema/service/route code, per the precedent ADR 0019 set
-("Phase 0... lands first, on its own, before any of the phases in
-Consequences begin").
+Proposed, 2026-12-23 (Slice C). **Revised same day**, before any code was
+written, after review raised five issues with the first draft (lost data on
+rejection, a missing FAIL/rework path, an ownership gap once a Proto Work
+completes, no room for the Bulk cycle, and an underspecified "shipped"
+meaning). Not implemented yet - this ADR lands on its own, before any
+schema/service/route code, per the precedent ADR 0019 set ("Phase 0... lands
+first, on its own, before any of the phases in Consequences begin").
 
 ## Context
 
@@ -17,381 +20,451 @@ Merchandiser assigns a third-party QA resource, enters inspection results,
 and submits the Quality Order for dual sign-off by the Product Developer and
 PMO; once approved, a Shipping ID is auto-created and the Merchandiser adds
 courier/tracking/expected-delivery details. Stage 7 (Sample Review, §11) is
-Slice D's and is not modeled here - this ADR stops exactly where Stage 6's
-output (an approved Quality Order + a completed Shipping record) stops.
+Slice D's and is not modeled here.
 
 **NiTISI confirmed, 2026-12-23: "Product Developer" (SOP §10 step 27, §13)
 is the existing `PRODUCT_DESIGNER` role - not a new role.** Open question 1
-in `nitisi-ops-sop-v1.md` is marked answered. No schema/role-table change
-follows from this beyond using `PRODUCT_DESIGNER` wherever the SOP says
-"Product Developer."
+in `nitisi-ops-sop-v1.md` is marked answered.
 
 ## Decision
 
-### 1. Data model
+### 1. `QaResourceMaster`
 
-**`QaResourceMaster`** - master data, not a `users` row, mirroring
-`ManufacturerMaster` (ADR 0015 point 1) field-for-field: `id, name,
-contactName?, contactEmail?, contactPhone?, isActive, createdById, createdAt,
-nameKey (unique), contactEmailKey? (unique)`. Deliberately **no `code`**,
-same reasoning as `ManufacturerMaster`: the SOP's §12 traceability table
-lists a system-generated code for every lifecycle record it names and not
-for the QA resource. Deactivated, never deleted while any `QualityOrder`
-references it (`qaResourceId`, `onDelete: Restrict`) - see point 6.
+Unchanged from the first draft: mirrors `ManufacturerMaster` field-for-field
+(no `code`, `nameKey`/`contactEmailKey` unique from day one, no merge
+script needed - zero existing rows). `GET/POST/PATCH /qa-resources`,
+`.../deactivate`, `.../reactivate`, `DELETE` stay PMO/ADMIN-only. A second,
+narrow `GET /qa-resources/candidates` (id/name/isActive only, ADR 0013
+point 6's shape) is also open to `MERCHANDISER`, since the assigner here
+(the Merchandiser, step 25) isn't PMO the way the manufacturer's assigner
+is. `canDelete` true only when zero `QualityOrder` rows reference it
+(point 6, unchanged).
 
-Built with `nameKey`/`contactEmailKey` as real unique columns from day one
-(ADR 0018 N5's shape), **with no duplicate-merge migration step** - unlike
-`ManufacturerMaster`, which retrofitted uniqueness onto a table that could
-already have had duplicate rows, `QaResourceMaster` doesn't exist yet, so
-there is nothing to merge. The migration can add the unique indexes directly.
+### 2. `QualityOrder` - status, the rework loop, and never losing data
 
-Management (`GET/POST/PATCH /qa-resources`, `.../deactivate`,
-`.../reactivate`, `DELETE /qa-resources/:id`) is PMO/ADMIN-only, same as
-`/manufacturers`. **One deliberate divergence from the `ManufacturerMaster`
-shape**: the manufacturer picker is used by PMO, who already manages
-`/manufacturers`; the QA-resource picker (step 25) is used by the **assigned
-Merchandiser**, who has no other reason to hold PMO/ADMIN-level master-data
-access. So this ADR adds a second, narrowly-scoped read endpoint, `GET
-/qa-resources/candidates` (id/name/isActive only, same shape as ADR 0013
-point 6's `members/candidates`), open to `MERCHANDISER` in addition to
-`PMO`/`ADMIN` - the full admin CRUD surface stays PMO/ADMIN-only exactly
-like `/manufacturers`.
+**Explicit status, not inferred from which nullable fields are set** -
+`QualityOrderStatus { AWAITING_QA, INSPECTED, SUBMITTED, REWORK, APPROVED }`.
+This is a deliberate departure from ADR 0006's own "nullable fields, not a
+status enum" convention (TechPack/ProtoRequest both avoid one) - it's the
+right call *here* specifically because, unlike those two, this entity has a
+**loop** (REWORK back to an inspection step), not a strict forward sequence,
+and loops are exactly what a derived-from-nullable-fields state can't
+express cleanly once the same field (`inspectionResult`) gets written more
+than once across the entity's life. The nullable-fields-plus-timestamps
+shape is kept everywhere *within* a status for the same reason as ever (who
+did each step, when); only the top-level phase gets its own column.
 
-**`QualityOrder`** - one row per completed `ProtoWork` (`protoWorkId`
-`@unique`), code `QO-`, created inside `protoWorkService.completeProtoWork`'s
-own transaction, immediately after `ProtoWork.completedAt` is set - the same
-"auto-create the next record in the same transaction as the action that
-produces it" pattern as `ProtoRequest.confirm` creating `ProtoWork` (ADR
-0015 point 4). `projectId` denormalized, same reason as every sibling table.
+**One row per completed Proto Work** (point 4 below widens this), code
+`QO-`, created inside `protoWorkService.completeProtoWork`'s own
+transaction at `AWAITING_QA`, `qaResourceId` null.
 
-All fields nullable, populated progressively, the same "nullable fields plus
-timestamps, not a status enum" shape ADR 0006 established and every later
-slice has reused:
+**`QualityOrder.currentRound: Int @default(1)`.** A "round" is one
+inspect-(submit)-decide attempt. It only advances when a round closes into
+`REWORK` (point 2b); it never advances on approval, since `APPROVED` is
+terminal.
 
-- `qaResourceId/AssignedAt/AssignedById` - step 25. Reassignable any time
-  before submission (same reasoning as `ProtoRequest.manufacturerId`
-  pre-confirm, ADR 0015 point 2).
-- `inspectionResult` (new enum `QaInspectionResult { PASS, FAIL }`),
-  `inspectionNotes?`, `inspectionEnteredAt/ById` - step 26. 400s if no QA
-  resource assigned yet (same ordering check as `uploadPo`'s "manufacturer
-  must be assigned first," ADR 0015's 2026-11-08 fix).
-- `submittedAt/ById` - step 27's explicit submit action. Locks the
-  inspection result the same way `confirmedAt` locks Stage 4's fields -
-  409 on a further `inspection-result` write once submitted.
-- `productDesignerDecision/DecidedAt/ById/Notes` and
-  `pmoDecision/DecidedAt/ById/Notes` (both reusing the existing
-  `ApprovalDecision` enum, `APPROVED | REJECTED`, same as `TechPackApproval`
-  - ADR 0006's own Consequences note already anticipated reusing this enum
-  a second time) - two independent decisions against the **same**
-  submission, step 27's "confirmation/approval by the Product Developer and
-  PMO."
-- `completedAt` - set by the service the instant both decisions read
-  `APPROVED` (whichever one lands second), in the same transaction that
-  creates `Shipping` (see point 2's "auto-create" note below) - the direct
-  analogue of `ProtoRequest.confirmedAt` triggering `ProtoWork` creation.
+**Per-round fields on the live row** (reset at the `REWORK` boundary, see
+2b): `qaResourceId/AssignedAt/AssignedById` (step 25 - **not** reset at the
+`REWORK` boundary, see below); `inspectionResult` (new enum
+`QaInspectionResult { PASS, FAIL }`), `inspectionNotes?`,
+`inspectionEnteredAt/ById` (step 26); `submittedAt/ById` (step 27);
+`productDesignerDecision/DecidedAt/ById/Notes` and
+`pmoDecision/DecidedAt/ById/Notes` (both reusing `ApprovalDecision`,
+`APPROVED | REJECTED`, same reuse ADR 0006's Consequences already
+anticipated). `completedAt` is set, terminal, the instant both decisions
+read `APPROVED` - in the same transaction that creates `Shipping`.
 
-**No separate `bulkWorkId` column**, despite §12's traceability table
-listing "Linked to completed Proto Work ID **and Bulk work ID**" - open
-question 2 (typo, or intentional?) is unanswered, and the Bulk cycle isn't
-modeled in any slice yet. Same "don't block on an unconfirmed answer, revisit
-the field later" judgment call ADR 0006 point 6 already made for
-`Project.phase`/`productCategory`.
+**Inspection report attachments reuse `Attachment`, not a new table** - a
+third nullable owner column, `qualityOrderId` (**not** `@unique`: many
+files, many rounds, can point at one Quality Order), plus
+`qualityOrderRound: Int?` so a file is attributable to the exact round it
+was taken during without ever being moved or duplicated once a round
+closes. Uploaded as part of the same multipart request as "enter inspection
+result" (outcome + notes + files in one call), the same shape Tech Pack's
+version+attachment upload already uses. `GET /attachments/:id/download`
+gains a third visibility branch, layer-A-only like the PO branch (ADR
+0015).
 
-**`QualityOrderReviewHistory`** - append-only, paired with
-`QualityOrder`'s current-state decision columns the same way
-`ProtoWorkDeliveryConfirmation` pairs with `ProtoWork.currentDeliveryDate`:
-`qualityOrderId, role (PRODUCT_DESIGNER | PMO), decision, decidedById,
-decidedAt, notes?`. One row per decision **ever made**, including ones a
-later rejection resets off the current-state row (see point 2) - this is
-the only place a past round's decision survives once the current-state
-columns are cleared for a redo.
-
-**`Shipping`** - one row per completed `QualityOrder` (`qualityOrderId`
-`@unique`), code `SHP-`, created automatically the instant `QualityOrder.
-completedAt` is set (same transaction, same "auto-create the next record"
-pattern). `projectId` denormalized. Fields: `courier?, trackingNumber?,
-expectedDeliveryDate? (@db.Date), completedAt?/ById?` - all four set
-together by one action, step 29's "merchandiser completes the shipping id."
-`expectedDeliveryDate` is validated the same way Stage 4/5's dates are (ADR
-0015 U4): strictly after "today" in the business timezone
-(`businessClock.isPastOrPresentBusinessDate`) - a shipment's expected
-arrival is the same kind of forward-looking commercial date as an agreed
-delivery date or a reconfirmation, so the same rule applies for the same
-reason.
-
-**No ownership/assignment column of its own on `QualityOrder` or
-`Shipping`.** The SOP doesn't describe PMO assigning a *different*
-Merchandiser to the Quality Order - §3's own role table already gives the
-Merchandiser "quality inspection, quality results, and shipment
-coordination" as one continuous responsibility alongside manufacturer
-tracking. So ownership is read through the join already in place:
-`protoWork.assignedMerchandiserId`. The three Merchandiser-only actions on
-`QualityOrder` (assign QA, enter result, submit) and the one on `Shipping`
-(complete) reuse `protoWorkService.assertIsAssignedMerchandiser` against the
-parent `ProtoWork`, not a new check - no new column, no new "assign" action,
-and ADR 0015 point 7/10's reasoning (and its ADMIN exclusion) carries over
-unchanged: this is still "a specific person's job," not a generic
-operational action.
-
-### 2. The hard rule (§13) and what a rejection does
+#### 2a. The hard rule (§13) stays structurally enforced
 
 > "A prototype must not be shipped until the Quality Order has been
 > submitted and the required Product Developer and PMO confirmation has
 > been obtained."
 
-This is enforced structurally, not by a runtime guard that could be
-forgotten: `Shipping` **cannot be created at all** until `QualityOrder.
-completedAt` is set, and `completedAt` is only ever set once both
-`productDesignerDecision` and `pmoDecision` read `APPROVED`. There is no
-"ship anyway" code path to disable - the same "unreachable by construction"
-shape ADR 0018 used for Project-cancel's Phase 4 guards ("each only proceeds
-while its own Proto Request is unconfirmed or its own Proto Work isn't
-completed... so a Project reachable by any of them can never be
-CANCELLED").
+`Shipping` cannot exist until `QualityOrder.completedAt` is set, which only
+happens once both decisions read `APPROVED` - no runtime guard to forget,
+the same "unreachable by construction" shape ADR 0018 used for Project
+cancellation. **FAIL cannot be submitted, also enforced structurally, not
+by a check inside `submit`**: `submit` only succeeds from `INSPECTED`, and
+a `FAIL` result transitions straight to `REWORK` (2b) without ever passing
+through `INSPECTED` - there is no `submit`-time FAIL check needed because
+there is no reachable state for `submit` to be called from with a `FAIL`
+on the row.
 
-**A rejection by either party (§13 is silent on this - an extension this
-ADR has to decide, same as every SOP-silent judgment call elsewhere in this
-project) resets the current submission for a redo, in one transaction:**
+#### 2b. Rework (**SOP silent - assumed, pending NiTISI confirmation**)
 
-1. Write a `QualityOrderReviewHistory` row for the rejecting party's decision
-   (role, `REJECTED`, who, when, a required reason/notes - same
-   `ConfirmDialog`-with-reason bar as `TechPackApproval`'s rejection).
-2. Clear `inspectionResult/Notes/EnteredAt/ById`, `submittedAt/ById`, and
-   **both** `productDesignerDecision*` and `pmoDecision*` current-state
-   columns back to `null` - a fresh round starts from "enter inspection
-   result" (step 26), not from "assign QA resource" (step 25); the QA
-   resource assignment itself isn't invalidated by a bad result.
-3. The assigned Merchandiser's `ENTER_INSPECTION_RESULT` task reappears live
-   (computed from the now-null `inspectionResult`, no new state needed) and
-   a new notification tells them why (point 4).
+§13 says nothing about a failed inspection or a rejected Quality Order -
+every rule in this subsection is this ADR's own judgment call, flagged here
+exactly as such, the same way every other SOP-silent extension in this
+project is flagged (ADR 0017/0018's own convention).
 
-This is a judgment call between two existing precedents, and lands closer to
-`ProtoWorkDeliveryConfirmation`'s "current state + append-only history" shape
-than to `TechPack`'s "void and create a new numbered record" shape: unlike a
-Tech Pack revision (a genuinely new document, worth its own number so a
-reader can tell which draft is which), a re-inspection of the **same**
-prototype against the **same** Quality Order isn't a new record in the
-SOP's own vocabulary - §12 names exactly one creation point for a Quality
-Order ("After Proto Work completion"), with no "a new Quality Order ID is
-created on rejection" clause the way §13 explicitly gives Tech Pack
-rejection one. Every past round's decision is still fully recoverable from
-`QualityOrderReviewHistory` - nothing is lost, only the current-state columns
-move on.
+**Assumed behavior**: a `FAIL` inspection result, *or* a `REJECTED`
+decision by either `PRODUCT_DESIGNER` or `PMO` after a `PASS` was
+submitted, both move the Quality Order to `REWORK`. From `REWORK`, the
+assigned Merchandiser posts chat updates (new `QualityOrderUpdate` table,
+same shape as `ProtoWorkUpdate`) and sets/updates an expected
+re-inspection date (`reworkExpectedReinspectionDate`, `@db.Date`, future-only
+per the existing business-timezone rule, ADR 0015 U4 - reused, not
+reimplemented). Re-inspection (same or a reassigned QA resource) re-enters
+an inspection result, which exits `REWORK` back to `INSPECTED` (PASS) or
+right back into `REWORK` (another FAIL) - **under the same `QO-` code**,
+unlike a rejected Tech Pack (which gets void-and-a-new-number). This is a
+deliberate departure from the Tech Pack precedent, not an oversight: §12
+names exactly one Quality Order creation point ("after Proto Work
+completion"), with no "a new one on rejection" clause the way §13 gives
+Tech Pack rejection explicitly; the thing being redone is the *same*
+inspection of the *same* prototype, not a new document worth a new number.
 
-**If both approve**, `completedAt` is set and `Shipping` is created, same
-transaction, regardless of which approval lands second.
+**Nothing is lost on this transition - the whole point of this revision.**
+The instant a round closes into `REWORK` (whichever of the two triggers
+fired it), in one transaction:
 
-### 3. Endpoint × role matrix
+1. Write one `QualityOrderReviewHistory` row, snapshotting **every** field
+   this step is about to reset: `roundNumber` (the round being closed),
+   `qaResourceId/AssignedAt/AssignedById`, `inspectionResult`,
+   `inspectionNotes`, `inspectionEnteredAt/ById`, `submittedAt/ById`,
+   **both** decision column-sets in full (`productDesignerDecision/
+   DecidedAt/ById/Notes`, `pmoDecision/DecidedAt/ById/Notes` - including
+   whichever one is `APPROVED` and is being superseded by the other's
+   rejection), plus `reworkTrigger` (new enum `INSPECTION_FAILED |
+   PRODUCT_DESIGNER_REJECTED | PMO_REJECTED`), `reworkReason` (the
+   rejecting party's typed reason, required via `ConfirmDialog` for a
+   rejection; null for an `INSPECTION_FAILED` trigger, where
+   `inspectionNotes` already carries the "why"), `reworkClosedAt/ById`.
+   Inspection-report attachments for this round need no snapshot of their
+   own - they already carry `qualityOrderRound` and are never moved,
+   so the history row's `roundNumber` is enough to find them again later
+   (`Attachment.where({ qualityOrderId, qualityOrderRound: roundNumber })`).
+2. Increment `currentRound`.
+3. Clear `inspectionResult/Notes/EnteredAt/ById`, `submittedAt/ById`, and
+   **both** decision column-sets back to `null` - a fresh round needs a
+   fresh decision from both parties regardless of which one triggered the
+   rework. **`qaResourceId/AssignedAt/AssignedById` is deliberately *not*
+   cleared** - "re-inspection (same or different QA resource)" (the
+   instruction this follows) reads as the current assignment carrying over
+   as a default, freely reassignable same as always, not as something that
+   has to be re-picked from scratch every round.
+4. Set `status = REWORK`.
 
-Visibility is layer-A only (ADR 0013/0015 point 9's rule, extended
-unchanged): any role that's a member of (or sees all of) the Project sees
-its Quality Order/Shipping the same way it already sees that Project's Proto
-Work. Following ADR 0017, `PMO` means *project member*; `MANAGEMENT`/`ADMIN`
-stay see-all. `MERCHANDISER`* in the starred rows means *the Merchandiser
-assigned to this Proto Work* (via `protoWork.assignedMerchandiserId`), not
-any Merchandiser project member - a non-assigned Merchandiser gets 403, not
-the 201 the column implies for the assignee. `ADMIN` is **not** a carve-in on
-any starred row (ADR 0015 point 10's precedent) nor on the decision gate
-(ADR 0009's precedent) - every other write here is a normal ADMIN carve-in,
-same as the rest of this codebase.
+`QualityOrderReviewHistory` is therefore a **round archive**, one row per
+closed round, not a per-decision log - the same "current-state columns +
+paired append-only history table" shape this project has used since
+`ProjectMember`/`ProjectMemberHistory`, just snapshotting a wider set of
+columns per row than any prior use of that shape, because this is the first
+entity where an entire multi-field round (not one current-state field) gets
+reset at once.
+
+No separate notification/task type distinguishes "reset by FAIL" from
+"reset by rejection" - one `QUALITY_ORDER_REWORK` notification and the
+`ENTER_INSPECTION_RESULT` task reappearing cover both (point 4); the
+`reworkTrigger`/`reworkReason` on the history row is where the distinction
+actually matters (an audit read), not the live signal.
+
+### 3. Endpoint x role matrix
+
+Visibility is layer-A only (ADR 0013/0015 point 9), unchanged. `PMO` means
+project member (ADR 0017); `MANAGEMENT`/`ADMIN` stay see-all for reads.
+`MERCHANDISER`* means *the Merchandiser assigned to this Quality Order* -
+**`QualityOrder.assignedMerchandiserId`, its own column, not a join through
+`ProtoWork`** (point 4 explains why). `ADMIN` is not a carve-in on any
+starred row (ADR 0015 point 10's precedent) nor on `decision` (ADR 0009's
+precedent).
 
 | Endpoint | PMO (member) | PRODUCT_DESIGNER (member) | MERCHANDISER | MANAGEMENT | Non-member |
 |---|---|---|---|---|---|
 | `GET/POST/PATCH /qa-resources`, `.../deactivate`, `.../reactivate`, `DELETE` | 200/201 (+ADMIN) | 403 | 403 | 403 | n/a |
 | `GET /qa-resources/candidates` | 200 (+ADMIN) | 403 | 200 | 403 | n/a |
 | `GET /quality-orders`, `GET /quality-orders/:id`, `GET /shipping/:id` | 200 if member | 200 if member | 200 if member | 200 (see-all) | 404 |
-| `POST /quality-orders/:id/qa-resource`* | 403 | 403 | 201 | 403 | 404 |
-| `POST /quality-orders/:id/inspection-result`* | 403 | 403 | 201 | 403 | 404 |
-| `POST /quality-orders/:id/submit`* | 403 | 403 | 201 | 403 | 404 |
-| `POST /quality-orders/:id/decision` (role gate: exactly `PRODUCT_DESIGNER` or `PMO`, no ADMIN) | 201 | 201 | 403 | 403 | 404 |
+| `POST /quality-orders/:id/qa-resource` (not once SUBMITTED/APPROVED)* | 403 | 403 | 201 | 403 | 404 |
+| `POST /quality-orders/:id/inspection-result` (AWAITING_QA/INSPECTED/REWORK only)* | 403 | 403 | 201 | 403 | 404 |
+| `POST /quality-orders/:id/submit` (INSPECTED only)* | 403 | 403 | 201 | 403 | 404 |
+| `POST /quality-orders/:id/decision` (SUBMITTED only; role gate exactly `PRODUCT_DESIGNER`/`PMO`, no ADMIN) | 201 | 201 | 403 | 403 | 404 |
+| `POST /quality-orders/:id/rework/reinspection-date` (REWORK only)* | 403 | 403 | 201 | 403 | 404 |
+| `POST /quality-orders/:id/updates` (not once APPROVED)* | 403 | 403 | 201 | 403 | 404 |
+| `POST /quality-orders/:id/reassign-merchandiser` (any time) | 201 (+ADMIN) | 403 | 403 | 403 | 404 |
 | `POST /shipping/:id/complete`* | 403 | 403 | 201 | 403 | 404 |
 
-`FINANCE` and `ENGINEERING` get 403/no-route everywhere above except the
-inherited `GET`s (layer A) - §3's role table names neither as a Stage 6
-process owner, same reasoning ADR 0015 point 11 used to give ENGINEERING no
-new Stage 5 task.
+`FINANCE`/`ENGINEERING` get 403/no-route everywhere above except the
+inherited `GET`s, same reasoning as the first draft (§3's role table names
+neither for Stage 6).
 
-### 4. Tasks and notifications
+### 4. The ownership gap, and `QualityOrder`'s own merchandiser assignment
 
-**Tasks** (ADR 0014, computed live, never stored):
+**The gap**: the first draft read Stage 6 ownership through
+`protoWork.assignedMerchandiserId`, reasoning that §3 frames quality and
+shipment as one continuous Merchandiser responsibility. That's still true
+of *who does it* - but ADR 0019's forced-deactivation safety net only
+re-queues an **uncompleted** `ProtoWork` (resets `assignedMerchandiserId`
+to `null`, `status` back to `QUEUED`). A `ProtoWork` whose Quality Order is
+still open is already `COMPLETED` - ADR 0019's reset logic doesn't fire for
+it, doesn't apply to it, and was never written with it in mind. Deactivate
+that Merchandiser and the Quality Order/Shipping is left pointing at an
+account that can no longer act, with no PMO-visible signal and nothing to
+reassign.
 
-- `MERCHANDISER` (assigned): `ASSIGN_QA_RESOURCE` (QualityOrder exists,
-  `qaResourceId` null) -> `ENTER_INSPECTION_RESULT` (`qaResourceId` set,
-  `inspectionResult` null) -> `SUBMIT_QUALITY_ORDER` (`inspectionResult`
-  set, `submittedAt` null) -> `ADD_SHIPPING_DETAILS` (`Shipping` exists,
-  `completedAt` null). Exactly one of these four is ever live at once per
-  Quality Order, mirroring Stage 4's own progressive-task shape.
-- `PRODUCT_DESIGNER` (project member): `DECIDE_QUALITY_ORDER` while
-  `submittedAt` is set and `productDesignerDecision` is null.
-- `PMO` (project member): the same `DECIDE_QUALITY_ORDER` task type, its own
-  independent condition (`pmoDecision` null) - both roles can see it live at
-  once, each clearing only their own.
-- `occurredAt` per ADR 0015 U3's existing convention: the QA-assignment
-  timestamp for `ENTER_INSPECTION_RESULT`, the inspection-entry timestamp
-  for `SUBMIT_QUALITY_ORDER`, `submittedAt` for `DECIDE_QUALITY_ORDER`, the
-  Quality-Order-creation timestamp for `ASSIGN_QA_RESOURCE`, and
-  `QualityOrder.completedAt` for `ADD_SHIPPING_DETAILS`.
-- No `overdue` on any of these - the SOP names no deadline for Stage 6 the
-  way step 22 names one for delivery-date reconfirmation (ADR 0015 U3's own
-  narrow scope).
+**Fix: `QualityOrder` gets its own `assignedMerchandiserId/At/ById`**,
+seeded from `protoWork.assignedMerchandiserId` at creation (value only -
+`assignedAt/ById` start `null`, meaning "inherited from Proto Work,
+never explicitly reassigned at this stage," the same seeded-but-independent
+shape `ProtoWork.currentDeliveryDate` already uses for `ProtoRequest.
+agreedDeliveryDate`). From creation on, this column - **not** `ProtoWork`'s
+- is the single source of truth for every Merchandiser-ownership check on
+the Quality Order and (transitively, via `qualityOrder.
+assignedMerchandiserId` - no separate column) its `Shipping`. The three
+`QualityOrder` Merchandiser-only actions and `Shipping.complete` all check
+this column directly, not a join through `ProtoWork`.
 
-**Notifications** (same shape as every existing one: written in the
-triggering service's own transaction, actor excluded, `ADMIN` never a
-recipient):
+**New: `POST /quality-orders/:id/reassign-merchandiser`** - PMO (project
+member) or ADMIN, same carve-in as `ProtoWork`'s own assign/reassign
+(ADR 0015 point 10: this is PMO's single-party operational action, not an
+ownership-restricted one). Requires the target be an active `MERCHANDISER`
+project member. New append-only `QualityOrderMerchandiserAssignmentHistory`
+(`qualityOrderId, merchandiserId, reassignedById, reassignedAt`) - one row
+per explicit reassignment (the initial seed from `ProtoWork` is not logged
+here, same reasoning `ProtoWork.currentDeliveryDate`'s own initial seed
+isn't a `ProtoWorkDeliveryConfirmation` row). Web: `ConfirmDialog`, no
+reason field (matches `ProtoWork`'s own assign/reassign, which has none
+either). No status restriction - reassignment works at any `QualityOrder`
+status, including after `APPROVED` while `Shipping` is still incomplete,
+since that's exactly the case this exists to unblock.
 
-- `QUALITY_ORDER_SUBMITTED` -> that Project's `PRODUCT_DESIGNER` and `PMO`
-  members (both roles' new task appearing at once).
-- `QUALITY_ORDER_REJECTED` -> the assigned Merchandiser (their
-  `ENTER_INSPECTION_RESULT` task reappearing isn't enough signal on its
-  own for something this disruptive - same reasoning as ADR 0019's
-  `PROTO_WORK_REASSIGNMENT_NEEDED`).
-- `QUALITY_ORDER_APPROVED` -> the assigned Merchandiser (`ADD_SHIPPING_
-  DETAILS` task just appeared).
-- `SHIPPING_COMPLETED` -> that Project's `PRODUCT_DESIGNER` members - the
-  same "notify ahead of the task list entry that will eventually pair with
-  it" move ADR 0015 point 12 made for `PROTO_WORK_COMPLETED` before Slice C
-  existed to receive it: Stage 7 (Sample Review, Slice D) is Product
-  Designer's job and isn't modeled yet.
-- **No notification** on QA-resource assignment or inspection-result entry
-  - same "working data, not a handoff" reasoning ADR 0015 already applied to
-  delivery-date reconfirmations and chat updates: the same Merchandiser is
-  still the one acting next.
-- **No notification on a single partial decision** (one of the two
-  approvers deciding while the other hasn't yet) - the other party's task
-  was already live before this decision landed; nothing changed about
-  *their* task, so there's no "whose task just changed" question to answer
-  for them specifically.
+**Amends ADR 0019's row 1** (same "a later ADR amends an earlier one in its
+own text, rather than editing it" convention ADR 0017 already used against
+ADR 0013) - row 1 is Slice B's whole picture of what a Merchandiser owes a
+Project; Slice C widens it, the same way ADR 0019 point 3 already flagged
+row 3 (Product Designer) would need a Slice-C/D-aware revisit. The
+"uncompleted Proto Work" condition gains two siblings, each carrying row
+1's existing Remove-from-Team/Deactivate/Change-role rules unchanged:
 
-### 5. New ADR 0019 invariant rows
+- **An open `QualityOrder`** (`status != APPROVED`) assigned to this user
+  (via `QualityOrder.assignedMerchandiserId`, not `ProtoWork`'s).
+- **An `APPROVED` `QualityOrder` whose `Shipping` isn't `completedAt` yet**
+  - `QualityOrder.status` is terminal at `APPROVED`, so "is there still open
+    work here" has to look one hop further, at `Shipping`, once that
+    terminal state is reached.
 
-Two additions to ADR 0019's table, both found by applying its own stated
-method (every "someone is responsible" pointer) to this slice:
+**The override's mechanics differ from row 1's existing Proto-Work case,
+per point 3's own instruction** - a forced deactivation (ADR 0019's
+`force: true` path) does **not** attempt to "re-queue" a `QualityOrder`/
+`Shipping` the way it re-queues a `ProtoWork` (there is no `QUEUED`-shaped
+state to reset *into* here - `AWAITING_QA`/`INSPECTED`/`SUBMITTED`/`REWORK`/
+`APPROVED` are the only states and none of them mean "nobody's assigned").
+Instead, exactly like the existing `ADD_PMO`/`ADD_PRODUCT_DESIGNER`/
+`ADD_ENGINEER` tasks (ADR 0019's "no new state to write at all" group): a
+new task, `REASSIGN_MERCHANDISER`, is **live-computed** - a `QualityOrder`
+(open, or `APPROVED` with an incomplete `Shipping`) whose
+`assignedMerchandiser.isActive === false` - visible to that Project's PMO
+members. The moment `isActive` flips to `false`, the task appears on its
+own; no row is written, no reset happens, `QualityOrder.
+assignedMerchandiserId` is left exactly as it was (a historical fact: this
+is who was assigned when the account was deactivated) until a PMO calls
+`reassign-merchandiser`. **No notification** for this one, same reasoning
+as `ADD_PMO` etc. (quiet, live, nothing was actually disrupted) rather than
+`PROTO_WORK_REASSIGNMENT_NEEDED`'s reasoning (loud, because an active
+assignment was just forcibly torn down) - nothing here was torn down, the
+pointer just now points at an inactive account.
 
-**Row 1 (assigned Merchandiser) widens, not a new row.** ADR 0019's row 1
-condition - "assigned Merchandiser on an uncompleted Proto Work" - is Slice
-B's whole picture of what a Merchandiser owes a Project, same as ADR 0019
-point 3 already flagged row 3 (Product Designer) would need revisiting once
-Slice C landed. **This is that revisit, for Merchandiser instead of
-Designer**: a `ProtoWork.status === COMPLETED` no longer means "nothing left
-for this Merchandiser to do" once Stage 6 exists - its `QualityOrder` might
-still be open (`completedAt` null) or its `Shipping` might still be
-incomplete (`completedAt` null). `protoWorkRepository.findManyAssignedTo`
-(N4's check, and the force-deactivate consequence computation, ADR 0019
-point 3 of the Deactivation decision) must widen its join to also catch
-these two states, or a Merchandiser could be deactivated/force-deactivated
-out of an open Quality Order with nobody responsible for it, the exact gap
-row 1 exists to close. Same "Remove from Team: Block, Deactivate: block
-by default with an explicit ADMIN override, Change role: Block" shape as
-today, just a wider "is there open work" condition feeding all three.
+### 5. Bulk-readiness (§12, open question 2)
 
-**New row 9 - 3rd-party QA resource on an open (unsubmitted) Quality
-Order.** Mirrors ADR 0018's existing Manufacturer edge case (row 5
-equivalent) exactly, just with the Merchandiser as the one who sees the
-warning/task instead of PMO, since the Merchandiser is the one who assigns a
-QA resource here: deactivating a `QaResourceMaster` while assigned to a
-Quality Order that hasn't been submitted yet -> Quality Order detail page
-shows a warning ("QA resource inactive - reassign") and the assigned
-Merchandiser gets a new task, `REASSIGN_QA_RESOURCE` (reassignment
-pre-submission is already allowed, same as `qa-resource` being re-postable
-any time before `submittedAt`). Deactivating one already on a **submitted**
-Quality Order: no warning, no task - the inspection already happened: badge
-only, same as Manufacturer's confirmed-Proto-Request case.
+§12's traceability table links Quality Order to "the completed Proto Work
+ID **and Bulk work ID**." Slice C doesn't model Bulk (`BulkRequest`/
+`BulkWork` aren't tables yet, ADR 0006), but this ADR shapes `QualityOrder`
+so Slice D can plug in without a breaking migration:
 
-No new row for "Product Designer/PMO as required approver on a submitted
-Quality Order" - ADR 0017 point 4's existing "last active PMO member of a
-Project cannot be removed" is already unconditional (not keyed to any
-specific pending item), so it already covers this case; row 3's (Product
-Designer) condition is the one ADR 0019 point 3 already flagged as needing
-a Slice-C-aware revisit, and `DECIDE_QUALITY_ORDER` pending is exactly the
-widened condition that revisit adds, same shape as the Merchandiser widening
-above.
+- `protoWorkId` becomes **nullable** (`String? @unique`, was `String
+  @unique`) - no behavioral change in Slice C, where it's always set.
+- A new `bulkWorkId String? @unique @db.Uuid` **scalar column, with no
+  Prisma relation yet** - `BulkWork` doesn't exist as a model, and Prisma
+  can't express a relation to a model that isn't defined, so this is a bare
+  UUID column today, always `null`, carrying a comment pointing here.
+- A hand-written `CHECK` constraint in the migration SQL (Prisma has no
+  native primitive for this, same "opaque to Prisma's own diffing" category
+  as ADR 0006's `dbgenerated()` sequences): `CHECK ((proto_work_id IS NOT
+  NULL) <> (bulk_work_id IS NOT NULL))` - exactly one source, enforced at
+  the database level starting now, even though `bulk_work_id` is always
+  `null` until Slice D.
+- **How Slice D plugs in**: add the `BulkWork` model (mirroring `ProtoWork`
+  structurally), add the real foreign-key constraint from `bulk_work_id` to
+  it via its own migration, and have `bulkWorkService.completeBulkWork`
+  create a `QualityOrder` the same way `protoWorkService.completeProtoWork`
+  does today (`bulkWorkId` set, `protoWorkId` null). **Nothing else in this
+  ADR changes** - the status machine, the rework loop, both decision gates,
+  `QualityOrderMerchandiserAssignmentHistory`, and `Shipping`'s
+  auto-creation are all written against `QualityOrder` itself, not against
+  `ProtoWork`, so none of it is Proto-specific.
 
 ### 6. QA master follows ADR 0018
 
-`QaResourceMaster.canDelete` is `true` only when zero `QualityOrder` rows
-reference it (`qaResourceId`) - identical shape to `ManufacturerMaster.
-canDelete` (zero `ProtoRequest` rows). Hard delete is PMO/ADMIN (same gate as
-create/update). Deactivation is unconditional (point 5's warning/task is
-guidance, not a block - same "Allowed, by design" shape ADR 0018 gave
-Manufacturer).
+Unchanged from the first draft: `canDelete` true only when zero
+`QualityOrder.qaResourceId` rows reference it; hard delete PMO/ADMIN;
+deactivation unconditional, with the same warning-and-task shape ADR 0018
+gave Manufacturer (new row 9 in ADR 0019's table, below).
+
+### 7. Shipping: what "completed" means
+
+`Shipping.completedAt` means exactly step 29: courier, tracking reference,
+and expected delivery date have been entered - a data-entry completion, not
+a physical event. **It does not mean the prototype has been received or
+reviewed.** Receiving and reviewing the sample is SOP §11 (Stage 7, Sample
+Review), owned by the Product Designer, and is explicitly Slice D's - not
+modeled, not implied, and not something `Shipping.completedAt` should ever
+be read as standing in for. `SHIPPING_COMPLETED`'s notification to Product
+Designer members (point 8) is framed as "ready for Slice D's eventual
+Sample Review task," not as "received," for the same reason.
+
+### 8. Tasks and notifications
+
+**Tasks** (ADR 0014, computed live):
+
+- `MERCHANDISER` (via `QualityOrder.assignedMerchandiserId`):
+  `ASSIGN_QA_RESOURCE` (`AWAITING_QA`, `qaResourceId` null) ->
+  `ENTER_INSPECTION_RESULT` (`AWAITING_QA` with `qaResourceId` set, **or**
+  `REWORK` - same task type, different `occurredAt` source) ->
+  `SUBMIT_QUALITY_ORDER` (`INSPECTED`) -> (nothing, while `SUBMITTED`) ->
+  `ADD_SHIPPING_DETAILS` (`APPROVED`, `Shipping.completedAt` null). No
+  separate task for "set the rework re-inspection date" - it's an action
+  available throughout `REWORK` alongside the live `ENTER_INSPECTION_RESULT`
+  task, not its own list entry.
+- `PRODUCT_DESIGNER`/`PMO` (project members): `DECIDE_QUALITY_ORDER` while
+  `SUBMITTED` and that role's own decision column is null - independently
+  per role, as in the first draft.
+- `PMO`/`ADMIN`: new `REASSIGN_MERCHANDISER` (point 4) and the unchanged
+  `REASSIGN_QA_RESOURCE` (MERCHANDISER-facing, ADR 0019 row 9, below).
+
+**Notifications** (same transaction, actor excluded, `ADMIN` never a
+recipient):
+
+- `QUALITY_ORDER_SUBMITTED` -> Project's `PRODUCT_DESIGNER` and `PMO`
+  members.
+- `QUALITY_ORDER_REWORK` -> the assigned Merchandiser, for **either**
+  trigger (point 2b) - one type, the stored `reworkTrigger`/`reworkReason`
+  is where the distinction lives, not the notification type.
+- `QUALITY_ORDER_APPROVED` -> the assigned Merchandiser (`ADD_SHIPPING_
+  DETAILS` just appeared).
+- `SHIPPING_COMPLETED` -> Project's `PRODUCT_DESIGNER` members (point 7).
+- No notification for a single partial decision, QA-resource assignment,
+  inspection-result entry, or `REASSIGN_MERCHANDISER`'s own live task -
+  same "working data" / "quiet, nothing was torn down" reasoning as the
+  first draft and point 4.
+
+### 9. New ADR 0019 rows
+
+**Row 1 widens** (point 4, above) rather than a new row.
+
+**New row 9** - 3rd-party QA resource deactivated while assigned to an
+unsubmitted `QualityOrder` (`status` in `AWAITING_QA`/`INSPECTED`/
+`REWORK`): warning on the Quality Order detail page, assigned Merchandiser
+gets `REASSIGN_QA_RESOURCE` (reassignment is allowed at exactly those
+statuses per point 3's table). Deactivated while `SUBMITTED` or `APPROVED`:
+badge only, same as `ManufacturerMaster`'s confirmed-Proto-Request case
+(ADR 0018).
+
+No new row for "Product Designer/PMO as required decider on a submitted
+Quality Order" - unchanged reasoning from the first draft: ADR 0017 point
+4's unconditional last-PMO-removal block already covers PMO; row 3's
+(Product Designer) Slice-C-aware widening, which ADR 0019 point 3 already
+flagged as owed, is exactly where `DECIDE_QUALITY_ORDER` pending becomes
+part of "is this Project's last Designer still needed."
 
 ## Consequences
 
-- `schema.prisma`: new `QaResourceMaster`, `QualityOrder`,
-  `QualityOrderReviewHistory`, `Shipping` models; new enums
-  `QaInspectionResult` (`PASS | FAIL`) and `QualityOrderDeciderRole`
-  (`PRODUCT_DESIGNER | PMO`, for `QualityOrderReviewHistory.role`). Two new
-  `dbgenerated()` sequences/`format_code()` calls (`QO-`, `SHP-`), same
-  migration-SQL procedure as every existing prefix (ADR 0006).
-- `packages/shared-types`: `QaResourceMaster`, `QualityOrder`,
-  `QualityOrderReviewHistory`, `Shipping`, request bodies for every new
-  endpoint; `TASK_TYPES` gains `ASSIGN_QA_RESOURCE`,
-  `ENTER_INSPECTION_RESULT`, `SUBMIT_QUALITY_ORDER`, `DECIDE_QUALITY_ORDER`,
-  `ADD_SHIPPING_DETAILS`, `REASSIGN_QA_RESOURCE`; `NotificationType` gains
-  `QUALITY_ORDER_SUBMITTED`, `QUALITY_ORDER_REJECTED`,
+- `schema.prisma`: new `QaResourceMaster`, `QualityOrder` (with
+  `QualityOrderStatus`, `protoWorkId`/`bulkWorkId`, `currentRound`, both
+  decision column-sets, `assignedMerchandiserId/At/ById`, `reworkExpectedReinspectionDate`),
+  `QualityOrderReviewHistory`, `QualityOrderUpdate`,
+  `QualityOrderMerchandiserAssignmentHistory`, `Shipping`. New enums
+  `QaInspectionResult`, `QualityOrderStatus`, `QualityOrderReworkTrigger`.
+  `Attachment` gains `qualityOrderId`/`qualityOrderRound`. Hand-written
+  `CHECK` constraint (point 5) and two new `dbgenerated()` sequences
+  (`QO-`, `SHP-`) in the migration SQL, same procedure as every existing
+  prefix.
+- `packages/shared-types`: all of the above, plus `TASK_TYPES` gains
+  `ASSIGN_QA_RESOURCE`, `ENTER_INSPECTION_RESULT`, `SUBMIT_QUALITY_ORDER`,
+  `DECIDE_QUALITY_ORDER`, `ADD_SHIPPING_DETAILS`, `REASSIGN_QA_RESOURCE`,
+  `REASSIGN_MERCHANDISER`; `NotificationType` gains
+  `QUALITY_ORDER_SUBMITTED`, `QUALITY_ORDER_REWORK`,
   `QUALITY_ORDER_APPROVED`, `SHIPPING_COMPLETED`.
-- `services/visibility.ts`: a `QualityOrder`/`Shipping` branch mirroring
-  `ProtoWork`'s layer-A-only rule exactly (point 3).
+- `services/visibility.ts`: `QualityOrder`/`Shipping` branch, layer-A-only;
+  a third `assertAttachmentVisible`-style branch for inspection reports.
+- New `services/qaResourceService.ts`, `services/qualityOrderService.ts`
+  (owns the round-close/history-snapshot transaction, the status machine,
+  `assertIsAssignedMerchandiser` keyed off its own `assignedMerchandiserId`
+  - **not reusing** `protoWorkService`'s version), `services/
+  shippingService.ts`.
 - `services/protoWorkService.ts`: `completeProtoWork` gains the
-  `QualityOrder`-creation step in its existing transaction.
-  `assertIsAssignedMerchandiser` is reused (not duplicated) by the new
-  `qualityOrderService`/`shippingService`, taking the `ProtoWork` reached via
-  `qualityOrder.protoWork`/`shipping.qualityOrder.protoWork`.
-  `findManyAssignedTo` widens per point 5.
-- New `services/qaResourceService.ts` (mirrors `manufacturerService.ts`
-  structurally), `services/qualityOrderService.ts`,
-  `services/shippingService.ts`.
-- `services/taskService.ts`: new per-role task functions for the five new
-  task types; `pmoTasks`/`designerTasks`/`merchandiserTasks` each gain one
-  more underlying query.
-- `services/notificationService.ts`: four new notify functions, reusing
-  `projectMemberIdsByRole` for the two role-fanout ones.
-- `services/userManagementService.ts`: the force-deactivate consequence
-  computation (ADR 0019) widens for the Merchandiser case per point 5.
+  `QualityOrder`-creation step (seeding `assignedMerchandiserId` from its
+  own `assignedMerchandiserId`).
+- `services/userManagementService.ts`: the ADR 0019 consequence computation
+  widens per point 4 - new query for open-QualityOrder/incomplete-Shipping
+  assigned to the target user, folded into both the default-block 409 and
+  (as a no-op, task-only) the `force: true` path.
+- `services/taskService.ts`, `notificationService.ts`: new functions per
+  point 8.
 - `lib/deliveryDate.ts`/`businessClock.ts`: reused as-is for
-  `Shipping.expectedDeliveryDate`'s future-date check - no change needed,
-  just a second caller.
-- New routes: `qaResourceRoutes`, `qualityOrderRoutes`, `shippingRoutes`,
-  mounted the same way `manufacturerRoutes`/`protoWorkRoutes` are today.
-- Seed: no new seeded QA resources required (same "zero rows, nothing to
-  merge" starting point ADR 0018 N5 confirmed for Manufacturer) - the e2e
-  smoke test creates what it needs, same as it does for Manufacturer today.
+  `reworkExpectedReinspectionDate` and `Shipping.expectedDeliveryDate`.
+- New routes: `qaResourceRoutes`, `qualityOrderRoutes`, `shippingRoutes`.
+- Required tests beyond the ordinary happy-path/role-gate coverage: a FAIL
+  inspection never reaches `submit`; a rejection after a PASS preserves the
+  prior round in `QualityOrderReviewHistory` with both decisions intact
+  (including the one that was `APPROVED`); a second rejection increments
+  `currentRound` again and archives a second row; `Shipping` cannot be
+  created via any path while `QualityOrder.status !== APPROVED`; a
+  Merchandiser force-deactivated with an open Quality Order leaves
+  `assignedMerchandiserId` untouched and surfaces `REASSIGN_MERCHANDISER`
+  live; the `CHECK` constraint rejects a row with both or neither of
+  `protoWorkId`/`bulkWorkId` set, at the database level, independent of any
+  service-level check.
 
 ## Alternatives considered
 
-- **Void-and-recreate on Quality Order rejection**, mirroring `TechPack`'s
-  reject-voids-and-creates-a-new-numbered-record shape exactly (new `QO-`
-  code per rejection cycle). Rejected per point 2: §12 names exactly one
-  creation point for a Quality Order, with no "a new one on rejection"
-  clause the way §13 gives Tech Pack rejection one explicitly; a `TechPack`
-  rejection also produces a genuinely new document worth distinguishing by
-  number, where a Quality Order re-inspection is the same prototype's same
-  inspection redone, better served by resetting current state with full
-  history preserved underneath.
-- **Give `QualityOrder`/`Shipping` their own `assignedMerchandiserId`**,
-  independent of `ProtoWork`'s. Rejected: the SOP never describes handing
-  Stage 6 to a different Merchandiser than the one who tracked Stage 5, and
-  inventing a second assignment step would be a requirement nobody asked
-  for, not a faithful reading of §3's "quality inspection... and shipment
-  coordination" as one continuous Merchandiser responsibility.
-- **Open full `/qa-resources` CRUD access to `MERCHANDISER`**, instead of a
-  narrow `candidates` endpoint, since the Merchandiser is the one who
-  actually uses the picker. Rejected for the same reason ADR 0013 point 6
-  rejected relaxing `/users` for the add-member picker: a narrow, read-only,
-  minimal-shape endpoint for the one thing the role actually needs, rather
-  than widening an admin-management surface (create/edit/deactivate other
-  roles have no business touching).
-- **A third `inspectionResult` value** (e.g. `CONDITIONAL_PASS`) - the SOP's
-  §10 step 26 just says "quality results" with no enumerated values.
-  Considered and deferred: `PASS`/`FAIL` is the minimal faithful reading;
-  nothing today needs a third state, and `ApprovalDecision`'s own
-  Consequences precedent (ADR 0006) shows this codebase is comfortable
-  widening an enum later if a real need shows up, rather than guessing one
-  in now.
-- **Let `force: true` deactivation (ADR 0019) also reset an open Quality
-  Order's QA-resource assignment**, symmetric with its Proto-Work-merchandiser
-  reset. Not needed: `QaResourceMaster` isn't a `User` row, so deactivating a
-  *user* Merchandiser never touches `qaResourceId` at all - the two
-  "assigned X" concepts (a user Merchandiser on a ProtoWork, a QA resource
-  on a QualityOrder) don't share a deactivation path, just a deactivation
-  *shape* (ADR 0018's Manufacturer-style warning+task).
+*(Carried over from the first draft, still valid: void-and-recreate on
+rejection, rejected per 2b; opening full `/qa-resources` CRUD to
+Merchandiser, rejected per point 1; a third inspection-result value,
+deferred per point 2. New alternatives from this revision:)*
+
+- **Per-decision history rows** (one `QualityOrderReviewHistory` row per
+  decision, with a `role` discriminator), rather than one row per closed
+  round carrying both decision column-sets. Rejected: a round closes with
+  *both* decisions' final state meaningful together (one party's stale
+  `APPROVED` sitting next to the other's `REJECTED` is exactly the fact
+  worth preserving), and splitting that across two rows would need a shared
+  "round" key to reassemble anyway - simpler to just make the round itself
+  the row.
+- **Give `Shipping` its own `assignedMerchandiserId`**, independent of
+  `QualityOrder`'s. Rejected: `Shipping` is always created *from* an
+  `APPROVED` `QualityOrder` in the same transaction, and nothing in the SOP
+  suggests handing shipment to a third person different from whoever ran
+  the inspection - reading through `qualityOrder.assignedMerchandiserId`
+  (itself now independent of `ProtoWork`'s) is one join, not two, and one
+  `reassign-merchandiser` action covers both stages at once.
+- **Have forced deactivation re-queue the Quality Order the same way it
+  re-queues a Proto Work** (clear `assignedMerchandiserId` to `null`,
+  invent a "nobody assigned" status). Rejected per point 4's own
+  instruction and the lack of a natural "unassigned" state in
+  `QualityOrderStatus` - inventing one just to mirror `ProtoWork`'s shape
+  would be forcing symmetry where the two entities' lifecycles actually
+  differ; the live `REASSIGN_MERCHANDISER` task, same minimal-footprint
+  shape as `ADD_PMO`, is cheaper and doesn't require deciding what "QUEUED"
+  would even mean for a Quality Order already mid-inspection.
+- **Require `reworkExpectedReinspectionDate` to be set before a new
+  inspection result can be entered** (a hard precondition, not just an
+  available action during `REWORK`). Rejected: the instruction frames
+  posting updates and setting the date as things the Merchandiser does
+  *during* rework, not a gate on getting out of it; the SOP is silent here
+  either way (2b), and adding an unrequested precondition narrows a
+  judgment call further than asked.
+- **A full new `BulkWork`-shaped table now, built but unused**, instead of
+  a bare nullable column + `CHECK` constraint. Rejected per the instruction
+  ("don't build Bulk now") and ADR 0018's own precedent against ceremony
+  that looks like a safety net but isn't one yet (the "write a one-time
+  backfill migration anyway" alternative it rejected for the same reason).
