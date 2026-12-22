@@ -58,6 +58,20 @@ did each step, when); only the top-level phase gets its own column.
 `QO-`, created inside `protoWorkService.completeProtoWork`'s own
 transaction at `AWAITING_QA`, `qaResourceId` null.
 
+**Migration backfill**: every `ProtoWork` that is already `COMPLETED` as of
+this migration (Slice B shipped and merged before this one; completed work
+already exists in both the dev and any real database) gets a `QualityOrder`
+row created for it if it doesn't have one yet - `AWAITING_QA`,
+`qaResourceId` null, `assignedMerchandiserId` copied from that `ProtoWork`'s
+own `assignedMerchandiserId`. Without this, a `ProtoWork` completed before
+this migration runs would never get Stage 6's auto-create (that only fires
+from `completeProtoWork`, a service call, not from the row's state), and
+would sit stranded at the end of Stage 5 forever. Same "one-time backfill
+inside the migration that introduces the new table" shape ADR 0013 used for
+`ProjectMember` - unlike ADR 0018's Manufacturer-uniqueness migration
+(point 5 there explicitly skipped a backfill because there was nothing to
+backfill), there unambiguously *is* existing data here to account for.
+
 **`QualityOrder.currentRound: Int @default(1)`.** A "round" is one
 inspect-(submit)-decide attempt. It only advances when a round closes into
 `REWORK` (point 2b); it never advances on approval, since `APPROVED` is
@@ -268,11 +282,19 @@ members. The moment `isActive` flips to `false`, the task appears on its
 own; no row is written, no reset happens, `QualityOrder.
 assignedMerchandiserId` is left exactly as it was (a historical fact: this
 is who was assigned when the account was deactivated) until a PMO calls
-`reassign-merchandiser`. **No notification** for this one, same reasoning
-as `ADD_PMO` etc. (quiet, live, nothing was actually disrupted) rather than
-`PROTO_WORK_REASSIGNMENT_NEEDED`'s reasoning (loud, because an active
-assignment was just forcibly torn down) - nothing here was torn down, the
-pointer just now points at an inactive account.
+`reassign-merchandiser`. **Revised**: unlike `ADD_PMO`/`ADD_PRODUCT_
+DESIGNER`/`ADD_ENGINEER`, this *does* get a notification -
+`MERCHANDISER_REASSIGNMENT_NEEDED`, to that Project's `PMO` members, fired
+once per affected `QualityOrder`/`Shipping` in the same transaction as the
+forced deactivation. The silence those other three tasks get rests on
+nobody having lost anything concrete to act on (a Project just needs *a*
+PMO/Designer/Engineer, not a specific one) - here, a specific open piece of
+work (an inspection mid-flight, a shipment not yet booked) just lost the
+one person who could legally act on it, closer in kind to
+`PROTO_WORK_REASSIGNMENT_NEEDED`'s "this is disruptive enough that the live
+task alone isn't enough signal" than to the three quiet ones, even though
+the mechanics (no reset, pointer left as-is) still differ from that
+notification's own trigger.
 
 ### 5. Bulk-readiness (§12, open question 2)
 
@@ -352,10 +374,13 @@ recipient):
 - `QUALITY_ORDER_APPROVED` -> the assigned Merchandiser (`ADD_SHIPPING_
   DETAILS` just appeared).
 - `SHIPPING_COMPLETED` -> Project's `PRODUCT_DESIGNER` members (point 7).
-- No notification for a single partial decision, QA-resource assignment,
-  inspection-result entry, or `REASSIGN_MERCHANDISER`'s own live task -
-  same "working data" / "quiet, nothing was torn down" reasoning as the
-  first draft and point 4.
+- `MERCHANDISER_REASSIGNMENT_NEEDED` -> Project's `PMO` members, on forced
+  deactivation of a Merchandiser who owns an open Quality Order or an
+  incomplete Shipping (point 4, revised) - one per affected
+  QualityOrder/Shipping, same transaction as the deactivation.
+- No notification for a single partial decision, QA-resource assignment, or
+  inspection-result entry - same "working data" reasoning as the first
+  draft.
 
 ### 9. New ADR 0019 rows
 
@@ -393,7 +418,11 @@ part of "is this Project's last Designer still needed."
   `DECIDE_QUALITY_ORDER`, `ADD_SHIPPING_DETAILS`, `REASSIGN_QA_RESOURCE`,
   `REASSIGN_MERCHANDISER`; `NotificationType` gains
   `QUALITY_ORDER_SUBMITTED`, `QUALITY_ORDER_REWORK`,
-  `QUALITY_ORDER_APPROVED`, `SHIPPING_COMPLETED`.
+  `QUALITY_ORDER_APPROVED`, `SHIPPING_COMPLETED`,
+  `MERCHANDISER_REASSIGNMENT_NEEDED`.
+- Migration: backfills a `QualityOrder` (`AWAITING_QA`, `assignedMerchandiserId`
+  copied from the `ProtoWork`) for every pre-existing `COMPLETED` `ProtoWork`
+  that doesn't already have one.
 - `services/visibility.ts`: `QualityOrder`/`Shipping` branch, layer-A-only;
   a third `assertAttachmentVisible`-style branch for inspection reports.
 - New `services/qaResourceService.ts`, `services/qualityOrderService.ts`
@@ -420,10 +449,14 @@ part of "is this Project's last Designer still needed."
   `currentRound` again and archives a second row; `Shipping` cannot be
   created via any path while `QualityOrder.status !== APPROVED`; a
   Merchandiser force-deactivated with an open Quality Order leaves
-  `assignedMerchandiserId` untouched and surfaces `REASSIGN_MERCHANDISER`
-  live; the `CHECK` constraint rejects a row with both or neither of
+  `assignedMerchandiserId` untouched, surfaces `REASSIGN_MERCHANDISER` live,
+  and fires `MERCHANDISER_REASSIGNMENT_NEEDED` to that Project's PMO
+  members; the `CHECK` constraint rejects a row with both or neither of
   `protoWorkId`/`bulkWorkId` set, at the database level, independent of any
-  service-level check.
+  service-level check; the migration backfill creates exactly one
+  `QualityOrder` per pre-existing `COMPLETED` `ProtoWork` lacking one, and
+  is idempotent if run twice (no duplicate created for a `ProtoWork` that
+  already has one, including one created by a prior run of itself).
 
 ## Alternatives considered
 
