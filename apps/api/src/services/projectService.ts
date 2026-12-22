@@ -5,6 +5,7 @@ import * as projectStatusHistoryRepository from "../repositories/projectStatusHi
 import * as techPackRepository from "../repositories/techPackRepository";
 import * as protoRequestRepository from "../repositories/protoRequestRepository";
 import * as protoWorkRepository from "../repositories/protoWorkRepository";
+import * as qualityOrderRepository from "../repositories/qualityOrderRepository";
 import * as userRepository from "../repositories/userRepository";
 import { prisma } from "../repositories/prismaClient";
 import * as notificationService from "./notificationService";
@@ -166,15 +167,36 @@ export async function addMember(actor: Actor, projectId: string, targetUserId: s
 // reassign the Proto Work first; the old assignment stays in
 // ProtoWorkDeliveryConfirmation/the audit trail either way - reassigning
 // doesn't erase who did it before.
+// ADR 0020 amendment (point 4): widened to also catch an open Quality
+// Order (or an APPROVED one with an incomplete Shipping) this user is
+// assigned to in this Project, through QualityOrder's own independent
+// assignedMerchandiserId - the same gap `userManagementService`'s own
+// `merchandiserConsequence` closes for the system-wide deactivate/
+// change-role path.
 export async function assertNotResponsibleForUnfinishedWork(projectId: string, targetUserId: string) {
-  const assigned = await protoWorkRepository.findManyAssignedTo(targetUserId, [projectId]);
-  if (assigned.length === 0) return;
+  const [assignedProtoWorks, assignedQualityOrders] = await Promise.all([
+    protoWorkRepository.findManyAssignedTo(targetUserId, [projectId]),
+    qualityOrderRepository.findManyAssignedTo(targetUserId, [projectId]),
+  ]);
+  if (assignedProtoWorks.length === 0 && assignedQualityOrders.length === 0) return;
 
-  const codes = assigned.map((pw) => pw.code).join(", ");
+  const parts: string[] = [];
+  if (assignedProtoWorks.length > 0) {
+    parts.push(`an uncompleted Proto Work (${assignedProtoWorks.map((pw) => pw.code).join(", ")})`);
+  }
+  if (assignedQualityOrders.length > 0) {
+    parts.push(`an open Quality Order (${assignedQualityOrders.map((qo) => qo.code).join(", ")})`);
+  }
   throw new ConflictError(
-    `Cannot remove this member - they are still the assigned Merchandiser on an uncompleted Proto Work ` +
-      `(${codes}). Reassign it to someone else first.`,
-    { protoWorks: assigned.map((pw) => ({ id: pw.id, code: pw.code })) },
+    `Cannot remove this member - they are still the assigned Merchandiser on ${parts.join(" and ")}. Reassign it to someone else first.`,
+    {
+      ...(assignedProtoWorks.length > 0
+        ? { protoWorks: assignedProtoWorks.map((pw) => ({ id: pw.id, code: pw.code })) }
+        : {}),
+      ...(assignedQualityOrders.length > 0
+        ? { qualityOrders: assignedQualityOrders.map((qo) => ({ id: qo.id, code: qo.code })) }
+        : {}),
+    },
   );
 }
 
@@ -281,12 +303,26 @@ export interface CancelProjectInput {
 }
 
 // Generalizes TechPack's void shape to Project. Blocked while any unconfirmed
-// Proto Request or uncompleted Proto Work exists - a Tech Pack still being
+// Proto Request, uncompleted Proto Work, or (ADR 0020 amendment, below) open
+// Quality Order/incomplete Shipping exists - a Tech Pack still being
 // designed/reviewed is purely internal and can be abandoned freely, but a
-// confirmed manufacturer order or active Proto Work is an external
-// commitment that has to be properly closed out first, not vanished out
-// from under whoever's relying on it. No cascade: a still-open TechPack
-// review is simply left exactly as it is, frozen, not auto-voided.
+// confirmed manufacturer order, active Proto Work, or open Stage 6 record is
+// an external commitment that has to be properly closed out first, not
+// vanished out from under whoever's relying on it. No cascade: a still-open
+// TechPack review is simply left exactly as it is, frozen, not auto-voided.
+//
+// ADR 0020 amendment to this rule (same "a later ADR amends an earlier one
+// in its own text" convention ADR 0017 used against ADR 0013, ADR 0020
+// point 4 used against ADR 0019): Slice C adds a QualityOrder/Shipping that
+// can exist on a Project whose own ProtoWork is already COMPLETED (and so
+// no longer blocks cancellation on its own) - a cancelled Project's freeze
+// (assertProjectActive) would otherwise silently strand an open Quality
+// Order (a QA inspector engaged, awaiting sign-off) or an unshipped,
+// APPROVED one (a shipment about to be booked) exactly the way this guard
+// already exists to prevent for Proto Requests/Proto Work. `qualityOrderRepository.
+// findManyOpenByProject` already unifies both "not APPROVED yet" and
+// "APPROVED but its Shipping isn't completed" into one "still open" query
+// (ADR 0020 point 4's own `openWhere`), so one more check covers both cases.
 export async function cancelProject(actor: Actor, projectId: string, input: CancelProjectInput) {
   await visibility.assertProjectVisible(actor, projectId);
   await visibility.assertProjectActive(projectId);
@@ -296,17 +332,21 @@ export async function cancelProject(actor: Actor, projectId: string, input: Canc
     throw new ValidationError("reason is required");
   }
 
-  const [unconfirmed, uncompleted] = await Promise.all([
+  const [unconfirmed, uncompleted, openQualityOrders] = await Promise.all([
     protoRequestRepository.findManyUnconfirmedByProject(projectId),
     protoWorkRepository.findManyUncompletedByProject(projectId),
+    qualityOrderRepository.findManyOpenByProject(projectId),
   ]);
-  if (unconfirmed.length > 0 || uncompleted.length > 0) {
+  if (unconfirmed.length > 0 || uncompleted.length > 0 || openQualityOrders.length > 0) {
     const parts: string[] = [];
     if (unconfirmed.length > 0) {
       parts.push(`unconfirmed Proto Request(s) (${unconfirmed.map((p) => p.code).join(", ")})`);
     }
     if (uncompleted.length > 0) {
       parts.push(`uncompleted Proto Work (${uncompleted.map((p) => p.code).join(", ")})`);
+    }
+    if (openQualityOrders.length > 0) {
+      parts.push(`open Quality Order(s) (${openQualityOrders.map((q) => q.code).join(", ")})`);
     }
     throw new ConflictError(`Cannot cancel this Project - it still has ${parts.join(" and ")}`);
   }
