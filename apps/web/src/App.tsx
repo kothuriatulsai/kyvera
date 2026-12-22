@@ -16,6 +16,10 @@ import { ProtoRequestDetailPage } from './pages/ProtoRequestDetailPage'
 import { ProtoRequestListPage } from './pages/ProtoRequestListPage'
 import { ProtoWorkDetailPage } from './pages/ProtoWorkDetailPage'
 import { ProtoWorkListPage } from './pages/ProtoWorkListPage'
+import { QaResourcesPage } from './pages/QaResourcesPage'
+import { QualityOrderDetailPage } from './pages/QualityOrderDetailPage'
+import { QualityOrderListPage } from './pages/QualityOrderListPage'
+import { ShippingDetailPage } from './pages/ShippingDetailPage'
 import { TechPackDetailPage } from './pages/TechPackDetailPage'
 import { UsersPage } from './pages/UsersPage'
 
@@ -54,11 +58,22 @@ function App() {
             <Route path="/proto-requests/:id" element={<ProtoRequestDetailPage />} />
             <Route path="/proto-work" element={<ProtoWorkListPage />} />
             <Route path="/proto-work/:id" element={<ProtoWorkDetailPage />} />
+            <Route path="/quality-orders" element={<QualityOrderListPage />} />
+            <Route path="/quality-orders/:id" element={<QualityOrderDetailPage />} />
+            <Route path="/shipping/:id" element={<ShippingDetailPage />} />
             <Route
               path="/manufacturers"
               element={
                 <RequireRole roles={['PMO', 'ADMIN']}>
                   <ManufacturersPage />
+                </RequireRole>
+              }
+            />
+            <Route
+              path="/qa-resources"
+              element={
+                <RequireRole roles={['PMO', 'ADMIN']}>
+                  <QaResourcesPage />
                 </RequireRole>
               }
             />

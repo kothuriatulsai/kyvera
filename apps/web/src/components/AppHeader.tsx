@@ -20,8 +20,12 @@ function AuthedNav({ session, logout }: { session: Session; logout: () => void }
         <NavLink to="/projects">Projects</NavLink>
         <NavLink to="/proto-requests">Proto Requests</NavLink>
         <NavLink to="/proto-work">Work Queue</NavLink>
+        <NavLink to="/quality-orders">Quality Orders</NavLink>
         {(session.user.role === 'PMO' || session.user.role === 'ADMIN') && (
-          <NavLink to="/manufacturers">Manufacturers</NavLink>
+          <>
+            <NavLink to="/manufacturers">Manufacturers</NavLink>
+            <NavLink to="/qa-resources">QA Resources</NavLink>
+          </>
         )}
         {session.user.role === 'ADMIN' && <NavLink to="/users">Users</NavLink>}
       </nav>
