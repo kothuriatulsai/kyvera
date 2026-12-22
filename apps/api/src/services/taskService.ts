@@ -6,6 +6,7 @@ import * as projectRepository from "../repositories/projectRepository";
 import * as projectMemberRepository from "../repositories/projectMemberRepository";
 import * as protoRequestRepository from "../repositories/protoRequestRepository";
 import * as protoWorkRepository from "../repositories/protoWorkRepository";
+import * as qualityOrderRepository from "../repositories/qualityOrderRepository";
 import * as userRepository from "../repositories/userRepository";
 import type { Actor } from "./tokenService";
 import * as visibility from "./visibility";
@@ -81,6 +82,24 @@ async function designerTasks(actor: Actor): Promise<Task[]> {
         overdue: false,
       });
     }
+  }
+
+  // ADR 0020: this role's own independent copy of DECIDE_QUALITY_ORDER -
+  // clears only once `productDesignerDecision` is set, regardless of PMO's.
+  const submittedForDesigner = await qualityOrderRepository.findManySubmittedForDecisionTasks(visibleIds);
+  for (const qo of submittedForDesigner) {
+    if (qo.productDesignerDecision !== null) continue;
+    tasks.push({
+      type: "DECIDE_QUALITY_ORDER",
+      message: `Decide ${qo.code}.`,
+      link: `/quality-orders/${qo.id}`,
+      projectId: qo.projectId,
+      projectCode: qo.project.code,
+      qualityOrderId: qo.id,
+      qualityOrderCode: qo.code,
+      occurredAt: qo.submittedAt!.toISOString(),
+      overdue: false,
+    });
   }
 
   return tasks;
@@ -294,6 +313,42 @@ async function pmoTasks(actor: Actor): Promise<Task[]> {
     });
   }
 
+  // ADR 0020: PMO's own independent copy of DECIDE_QUALITY_ORDER.
+  const submittedForPmo = await qualityOrderRepository.findManySubmittedForDecisionTasks(visibleIds);
+  for (const qo of submittedForPmo) {
+    if (qo.pmoDecision !== null) continue;
+    tasks.push({
+      type: "DECIDE_QUALITY_ORDER",
+      message: `Decide ${qo.code}.`,
+      link: `/quality-orders/${qo.id}`,
+      projectId: qo.projectId,
+      projectCode: qo.project.code,
+      qualityOrderId: qo.id,
+      qualityOrderCode: qo.code,
+      occurredAt: qo.submittedAt!.toISOString(),
+      overdue: false,
+    });
+  }
+
+  // ADR 0020 point 4: live-computed, same "no new state to write" shape as
+  // ADD_PMO/ADD_PRODUCT_DESIGNER/ADD_ENGINEER - a forced deactivation leaves
+  // QualityOrder.assignedMerchandiserId exactly as it was rather than
+  // resetting it, so this is what surfaces the gap.
+  const needingMerchandiserReassignment = await qualityOrderRepository.findManyNeedingMerchandiserReassignment(visibleIds);
+  for (const qo of needingMerchandiserReassignment) {
+    tasks.push({
+      type: "REASSIGN_MERCHANDISER",
+      message: `Reassign the Merchandiser for ${qo.code} - the previous one is deactivated.`,
+      link: `/quality-orders/${qo.id}`,
+      projectId: qo.projectId,
+      projectCode: qo.project.code,
+      qualityOrderId: qo.id,
+      qualityOrderCode: qo.code,
+      occurredAt: new Date().toISOString(),
+      overdue: false,
+    });
+  }
+
   return tasks;
 }
 
@@ -349,6 +404,82 @@ async function merchandiserTasks(actor: Actor): Promise<Task[]> {
       });
     }
   }
+
+  // ADR 0020: the assigned Merchandiser's own progressive Stage 6 tasks -
+  // exactly one of these four is ever live at once per Quality Order.
+  const ownQualityOrders = await qualityOrderRepository.findManyAssignedToForTasks(actor.id, visibleIds);
+  for (const qo of ownQualityOrders) {
+    if (qo.status === "AWAITING_QA" && qo.qaResourceId === null) {
+      tasks.push({
+        type: "ASSIGN_QA_RESOURCE",
+        message: `Assign a QA resource for ${qo.code}.`,
+        link: `/quality-orders/${qo.id}`,
+        projectId: qo.projectId,
+        projectCode: qo.project.code,
+        qualityOrderId: qo.id,
+        qualityOrderCode: qo.code,
+        occurredAt: qo.createdAt.toISOString(),
+        overdue: false,
+      });
+    } else if (qo.status === "AWAITING_QA" || qo.status === "REWORK") {
+      tasks.push({
+        type: "ENTER_INSPECTION_RESULT",
+        message: `Enter the inspection result for ${qo.code}.`,
+        link: `/quality-orders/${qo.id}`,
+        projectId: qo.projectId,
+        projectCode: qo.project.code,
+        qualityOrderId: qo.id,
+        qualityOrderCode: qo.code,
+        occurredAt: (qo.reviewHistory[0]?.reworkClosedAt ?? qo.qaResourceAssignedAt ?? qo.createdAt).toISOString(),
+        overdue: false,
+      });
+    } else if (qo.status === "INSPECTED") {
+      tasks.push({
+        type: "SUBMIT_QUALITY_ORDER",
+        message: `Submit ${qo.code} for approval.`,
+        link: `/quality-orders/${qo.id}`,
+        projectId: qo.projectId,
+        projectCode: qo.project.code,
+        qualityOrderId: qo.id,
+        qualityOrderCode: qo.code,
+        // Non-null: INSPECTED is only reached via a just-set inspectionEnteredAt.
+        occurredAt: qo.inspectionEnteredAt!.toISOString(),
+        overdue: false,
+      });
+    } else if (qo.status === "APPROVED" && qo.shipping !== null && qo.shipping.completedAt === null) {
+      tasks.push({
+        type: "ADD_SHIPPING_DETAILS",
+        message: `Add shipping details for ${qo.code}.`,
+        link: `/quality-orders/${qo.id}`,
+        projectId: qo.projectId,
+        projectCode: qo.project.code,
+        qualityOrderId: qo.id,
+        qualityOrderCode: qo.code,
+        // Non-null: APPROVED is only reached once completedAt is set.
+        occurredAt: qo.completedAt!.toISOString(),
+        overdue: false,
+      });
+    }
+  }
+
+  // ADR 0020, ADR 0019 row 9: this Merchandiser's own REASSIGN_QA_RESOURCE -
+  // a QA resource deactivated while its Quality Order is still unsubmitted.
+  const needingQaResourceReassignment = await qualityOrderRepository.findManyNeedingQaResourceReassignment(actor.id);
+  for (const qo of needingQaResourceReassignment) {
+    tasks.push({
+      type: "REASSIGN_QA_RESOURCE",
+      message: `Reassign the QA resource for ${qo.code} - it's deactivated.`,
+      link: `/quality-orders/${qo.id}`,
+      projectId: qo.projectId,
+      projectCode: qo.project.code,
+      qualityOrderId: qo.id,
+      qualityOrderCode: qo.code,
+      // Non-null: this branch only runs once `qo.qaResourceId` is set.
+      occurredAt: qo.qaResourceAssignedAt!.toISOString(),
+      overdue: false,
+    });
+  }
+
   return tasks;
 }
 

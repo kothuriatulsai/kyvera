@@ -32,6 +32,9 @@ export function findWithVisibilityScope(id: string, db: Db = prisma) {
       },
       protoRequestId: true,
       protoRequest: { select: { projectId: true } },
+      // ADR 0020: a Quality Order's inspection report file(s).
+      qualityOrderId: true,
+      qualityOrder: { select: { projectId: true } },
     },
   });
 }

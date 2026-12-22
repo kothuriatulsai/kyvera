@@ -3,6 +3,7 @@ import * as protoWorkAssignmentHistoryRepository from "../repositories/protoWork
 import * as protoWorkDeliveryConfirmationRepository from "../repositories/protoWorkDeliveryConfirmationRepository";
 import * as protoWorkRepository from "../repositories/protoWorkRepository";
 import * as protoWorkUpdateRepository from "../repositories/protoWorkUpdateRepository";
+import * as qualityOrderRepository from "../repositories/qualityOrderRepository";
 import * as userRepository from "../repositories/userRepository";
 import { prisma } from "../repositories/prismaClient";
 import { isPastOrPresentBusinessDate } from "./businessClock";
@@ -253,6 +254,21 @@ export async function completeProtoWork(actor: Actor, protoWorkId: string) {
     }
 
     await protoWorkRepository.complete(protoWorkId, actor.id, tx);
+
+    // ADR 0020: Stage 6's own auto-create, same "release the next record in
+    // the same transaction as the action that produces it" pattern as
+    // confirmProtoRequest creating this very ProtoWork. `assignedMerchandiserId`
+    // is seeded from this ProtoWork's own assignment (non-null here - status
+    // is already past QUEUED) but is independent from then on - see ADR 0020
+    // point 4 for why that matters.
+    await qualityOrderRepository.create(
+      {
+        project: { connect: { id: protoWork.projectId } },
+        protoWork: { connect: { id: protoWorkId } },
+        assignedMerchandiser: { connect: { id: protoWork.assignedMerchandiserId! } },
+      },
+      tx,
+    );
 
     await notificationService.notifyProtoWorkCompleted(tx, actor, protoWorkId, protoWork.code, protoWork.projectId);
 

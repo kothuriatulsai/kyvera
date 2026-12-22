@@ -237,3 +237,17 @@ export async function assertProtoRequestPoVisible(
 ): Promise<void> {
   await assertProjectVisible(actor, info.projectId);
 }
+
+/**
+ * ADR 0020: a Quality Order's inspection report attachment - same
+ * layer-A-only rule as `assertProtoRequestPoVisible` (ADR 0015 point 9's
+ * "no further stage-level restriction" precedent, extended to Stage 6).
+ * Named separately rather than reused, matching this module's existing
+ * one-function-per-owner-type convention.
+ */
+export async function assertQualityOrderAttachmentVisible(
+  actor: Actor,
+  info: { projectId: string },
+): Promise<void> {
+  await assertProjectVisible(actor, info.projectId);
+}
