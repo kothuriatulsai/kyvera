@@ -259,6 +259,14 @@ test('Stage 3->6 happy path: Tech Pack through to a completed, shipped Quality O
   await expect(page.getByText(manufacturerName)).toBeVisible()
 
   await page.getByRole('link', { name: 'QA Resources' }).click()
+  // Explicit wait for the new page to land before filling, same reasoning
+  // as the N8 test's own "Initial PMO" comment below: Manufacturers' own
+  // "Name" field is still on screen right after the click (client-side
+  // routing, no browser navigation event to wait on) - without this,
+  // `getByLabel('Name', { exact: true }).fill(...)` can hit that stale
+  // field instead of this page's own, leaving the real one blank and the
+  // submit button stuck disabled.
+  await expect(page.getByRole('heading', { name: 'QA Resources', exact: true })).toBeVisible()
   await page.getByLabel('Name', { exact: true }).fill(qaResourceName)
   await page.getByRole('button', { name: 'Create QA resource' }).click()
   await expect(page.getByText(qaResourceName)).toBeVisible()
