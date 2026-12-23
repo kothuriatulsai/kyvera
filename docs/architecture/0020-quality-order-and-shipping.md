@@ -14,7 +14,12 @@ amendment, and the point 4a amendment to ADR 0018's cancel guard. The migration 
 own paragraph, below) was found missing from that PR after merge - a live
 `PW-000001` with no `QualityOrder` confirmed the gap was real, not
 theoretical - and landed as its own immediate follow-up fix, on a fresh
-branch off the merged `main`. Phase 2 (web UI + e2e) is next.
+branch off the merged `main`. **Phase 2 (web UI + e2e) is merged** (PR #55):
+every Stage 6 page/control, the ProtoWork->QualityOrder cross-link, and the
+Playwright smoke test extended through a full Stage 3->6 happy path
+(QA resource creation, assign/inspect/submit, dual sign-off, Shipping
+completion, and the second-Merchandiser read-only check one stage further
+than before). Slice C is complete.
 
 ## Context
 
