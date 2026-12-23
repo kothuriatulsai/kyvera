@@ -278,6 +278,8 @@ describe('Slice B notification types link to the real pages (ADR 0015)', () => {
       route('POST', '/me/notifications/n-q/read', { status: 204 }),
       route('GET', '/proto-work/pw1', { body: minimalProtoWork('pw1', 'PW-000001') }),
       route('GET', '/proto-requests/pr1', { body: minimalProtoRequest('pr1', 'PR-000001') }),
+      // ADR 0020: ProtoWorkDetailPage's own "View QO-..." cross-link lookup.
+      route('GET', /^\/quality-orders/, { body: [] }),
     ])
     renderApp('/notifications', { session: adminSession })
 
@@ -300,6 +302,8 @@ describe('Slice B notification types link to the real pages (ADR 0015)', () => {
       route('POST', '/me/notifications/n-a/read', { status: 204 }),
       route('GET', '/proto-work/pw1', { body: minimalProtoWork('pw1', 'PW-000001') }),
       route('GET', '/proto-requests/pr1', { body: minimalProtoRequest('pr1', 'PR-000001') }),
+      // ADR 0020: ProtoWorkDetailPage's own "View QO-..." cross-link lookup.
+      route('GET', /^\/quality-orders/, { body: [] }),
     ])
     renderApp('/notifications', { session: adminSession })
 
@@ -322,6 +326,8 @@ describe('Slice B notification types link to the real pages (ADR 0015)', () => {
       route('POST', '/me/notifications/n-c/read', { status: 204 }),
       route('GET', '/proto-work/pw1', { body: minimalProtoWork('pw1', 'PW-000001') }),
       route('GET', '/proto-requests/pr1', { body: minimalProtoRequest('pr1', 'PR-000001') }),
+      // ADR 0020: ProtoWorkDetailPage's own "View QO-..." cross-link lookup.
+      route('GET', /^\/quality-orders/, { body: [] }),
     ])
     renderApp('/notifications', { session: adminSession })
 

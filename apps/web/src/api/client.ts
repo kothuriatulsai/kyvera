@@ -11,13 +11,20 @@ export class ApiError extends Error {
    * just the message text. */
   readonly projects?: BlockedActionError['projects']
   readonly protoWorks?: BlockedActionError['protoWorks']
+  /** ADR 0020: an open Quality Order the same kind of 409 is naming. */
+  readonly qualityOrders?: BlockedActionError['qualityOrders']
 
-  constructor(status: number, message: string, details?: Pick<BlockedActionError, 'projects' | 'protoWorks'>) {
+  constructor(
+    status: number,
+    message: string,
+    details?: Pick<BlockedActionError, 'projects' | 'protoWorks' | 'qualityOrders'>,
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.projects = details?.projects
     this.protoWorks = details?.protoWorks
+    this.qualityOrders = details?.qualityOrders
   }
 }
 
@@ -127,6 +134,7 @@ async function rawFetch(path: string, options: RawRequestOptions, isRetry = fals
     throw new ApiError(res.status, errorBody?.error ?? `Request failed with status ${res.status}`, {
       projects: errorBody?.projects,
       protoWorks: errorBody?.protoWorks,
+      qualityOrders: errorBody?.qualityOrders,
     })
   }
 

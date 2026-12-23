@@ -99,7 +99,15 @@ function protoRequest(overrides: Partial<ProtoRequest> = {}): ProtoRequest {
 }
 
 function stubDetail(pw: ProtoWork, pr: ProtoRequest = protoRequest(), extra: Parameters<typeof stubApi>[0] = []) {
-  return stubApi([...extra, route('GET', DETAIL, { body: pw }), route('GET', `/proto-requests/${pw.protoRequestId}`, { body: pr })])
+  return stubApi([
+    ...extra,
+    route('GET', DETAIL, { body: pw }),
+    route('GET', `/proto-requests/${pw.protoRequestId}`, { body: pr }),
+    // ADR 0020: the "View QO-..." cross-link's own lookup - empty by
+    // default (no Quality Order exists until this Proto Work completes);
+    // tests covering the link itself stub this route explicitly instead.
+    route('GET', /^\/quality-orders/, { body: [] }),
+  ])
 }
 
 function memberOf(user: UserSummary): ProjectMember {
@@ -183,6 +191,37 @@ describe('Proto Work detail - status and facts', () => {
     expect(screen.getByText(`${merchandiserUser.name} · Sep 25, 2026`)).toBeTruthy()
   })
 
+  // ADR 0020: found client-side (ProtoWork's own response has no
+  // qualityOrder field) from the Project's Quality Order list.
+  it('links to its auto-created Quality Order, once one exists', async () => {
+    stubApi([
+      route('GET', DETAIL, { body: protoWork({ status: 'COMPLETED' }) }),
+      route('GET', '/proto-requests/proto1', { body: protoRequest() }),
+      route('GET', '/quality-orders', {
+        body: [
+          {
+            id: 'qo1',
+            code: 'QO-000001',
+            projectId: 'p1',
+            protoWorkId: 'pw1',
+          },
+        ],
+      }),
+    ])
+    renderApp(DETAIL, { session: adminSession })
+
+    const link = await screen.findByRole('link', { name: 'View QO-000001' })
+    expect(link.getAttribute('href')).toBe('/quality-orders/qo1')
+  })
+
+  it('shows no Quality Order link before the Proto Work completes', async () => {
+    stubDetail(protoWork())
+    renderApp(DETAIL, { session: adminSession })
+
+    await screen.findByText('Not yet assigned.')
+    expect(screen.queryByRole('link', { name: /^View QO-/ })).toBeNull()
+  })
+
   it('surfaces the API error message when the Proto Work is not found', async () => {
     stubApi([route('GET', DETAIL, { status: 404, body: { error: 'Proto Work not found' } })])
     renderApp(DETAIL, { session: adminSession })
@@ -242,6 +281,7 @@ describe('Assign/reassign merchandiser control', () => {
       route('GET', '/proto-requests/proto1', { body: protoRequest() }),
       route('GET', '/projects/p1/members', { body: [memberOf(merchandiserUser), memberOf(SECOND_MERCHANDISER)] }),
       route('GET', '/proto-work', { body: [] }),
+      route('GET', /^\/quality-orders/, { body: [] }),
       {
         method: 'POST',
         path: '/proto-work/pw1/assign',
@@ -326,6 +366,7 @@ describe('Reconfirm delivery date control (ADR 0015 point 7, no ADMIN carve-in)'
     const api = stubApi([
       { method: 'GET', path: DETAIL, respond: () => ({ body: current }) },
       route('GET', '/proto-requests/proto1', { body: protoRequest() }),
+      route('GET', /^\/quality-orders/, { body: [] }),
       {
         method: 'POST',
         path: '/proto-work/pw1/delivery-confirmations',
@@ -371,6 +412,7 @@ describe('Reconfirm delivery date control (ADR 0015 point 7, no ADMIN carve-in)'
     const api = stubApi([
       { method: 'GET', path: DETAIL, respond: () => ({ body: assignedToMerchandiser }) },
       route('GET', '/proto-requests/proto1', { body: protoRequest() }),
+      route('GET', /^\/quality-orders/, { body: [] }),
     ])
     renderApp(DETAIL, { session: merchandiserSession })
     await screen.findByRole('heading', { name: 'Reconfirm delivery date' })
@@ -448,6 +490,7 @@ describe('Updates thread', () => {
     stubApi([
       { method: 'GET', path: DETAIL, respond: () => ({ body: current }) },
       route('GET', '/proto-requests/proto1', { body: protoRequest() }),
+      route('GET', /^\/quality-orders/, { body: [] }),
       {
         method: 'POST',
         path: '/proto-work/pw1/updates',
@@ -516,6 +559,7 @@ describe('Complete control', () => {
     const api = stubApi([
       { method: 'GET', path: DETAIL, respond: () => ({ body: current }) },
       route('GET', '/proto-requests/proto1', { body: protoRequest() }),
+      route('GET', /^\/quality-orders/, { body: [] }),
       {
         method: 'POST',
         path: '/proto-work/pw1/complete',

@@ -224,17 +224,18 @@ test('ADR 0017: PMO is project-scoped - pmo2@ is invisible until added, then the
   await expect(pmo2Row).toContainText('The only PMO on this Project - add another PMO first.')
 })
 
-test('Stage 3->5 happy path: Tech Pack through to a completed Proto Work, with a second Merchandiser read-only', async ({
+test('Stage 3->6 happy path: Tech Pack through to a completed, shipped Quality Order, with a second Merchandiser read-only', async ({
   page,
 }) => {
-  test.setTimeout(120_000) // many login/role switches; the 30s file default is too tight.
+  test.setTimeout(180_000) // many login/role switches, now through Stage 6 too; the 30s file default is too tight.
 
-  const projectName = `Stage 4-5 Smoke ${Date.now()}`
+  const projectName = `Stage 4-6 Smoke ${Date.now()}`
   const manufacturerName = `Acme Smoke Fabrication ${Date.now()}`
+  const qaResourceName = `Acme Smoke QA Labs ${Date.now()}`
 
-  // --- PMO: create the Project, a Manufacturer, and add every role this
-  // path needs as a Project member (ADR 0013 - none of them but PMO/ADMIN/
-  // MANAGEMENT are see-all). ---
+  // --- PMO: create the Project, a Manufacturer, a QA resource (ADR 0020,
+  // Stage 6), and add every role this path needs as a Project member (ADR
+  // 0013 - none of them but PMO/ADMIN/MANAGEMENT are see-all). ---
   await page.goto('/')
   await logIn(page, EMAIL, PASSWORD)
 
@@ -256,6 +257,19 @@ test('Stage 3->5 happy path: Tech Pack through to a completed Proto Work, with a
   await page.getByLabel('Name', { exact: true }).fill(manufacturerName)
   await page.getByRole('button', { name: 'Create manufacturer' }).click()
   await expect(page.getByText(manufacturerName)).toBeVisible()
+
+  await page.getByRole('link', { name: 'QA Resources' }).click()
+  // Explicit wait for the new page to land before filling, same reasoning
+  // as the N8 test's own "Initial PMO" comment below: Manufacturers' own
+  // "Name" field is still on screen right after the click (client-side
+  // routing, no browser navigation event to wait on) - without this,
+  // `getByLabel('Name', { exact: true }).fill(...)` can hit that stale
+  // field instead of this page's own, leaving the real one blank and the
+  // submit button stuck disabled.
+  await expect(page.getByRole('heading', { name: 'QA Resources', exact: true })).toBeVisible()
+  await page.getByLabel('Name', { exact: true }).fill(qaResourceName)
+  await page.getByRole('button', { name: 'Create QA resource' }).click()
+  await expect(page.getByText(qaResourceName)).toBeVisible()
 
   await logOut(page)
 
@@ -371,6 +385,83 @@ test('Stage 3->5 happy path: Tech Pack through to a completed Proto Work, with a
   await page.getByRole('dialog').getByRole('button', { name: 'Mark complete' }).click()
   await expect(page.getByText('(completed)')).toBeVisible()
 
+  // --- MERCHANDISER (still the same assignee - ADR 0020 point 4 seeds
+  // Stage 6's own ownership from this): follow the auto-created Quality
+  // Order's own cross-link, assign the QA resource (step 25), enter a PASS
+  // inspection result with a report file (step 26), and submit (step 27). ---
+  await page.getByRole('link', { name: /^View QO-/ }).click()
+  const qualityOrderCode = await waitForHeadingCode(page, 'QO-')
+  await expect(page.getByText('(awaiting QA, round 1)')).toBeVisible()
+
+  await page.getByLabel('QA resource').selectOption({ label: qaResourceName })
+  await page.getByRole('button', { name: 'Assign' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Assign' }).click()
+  await expect(page.locator('dt:text-is("QA resource") + dd')).toContainText(qaResourceName)
+
+  await page.getByRole('radio', { name: 'Pass' }).click()
+  await page.getByLabel('Report file(s) (optional)').setInputFiles({
+    name: 'inspection-report.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('inspection report bytes'),
+  })
+  await page.getByRole('button', { name: 'Save inspection result' }).click()
+  await expect(page.getByText('(inspected, round 1)')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Submit for approval' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Submit for approval' }).click()
+  await expect(page.getByText('(submitted, round 1)')).toBeVisible()
+
+  await logOut(page)
+
+  // --- PRODUCT_DESIGNER: decide - §13's dual sign-off, first half. ---
+  await logIn(page, DESIGNER_EMAIL, DESIGNER_PASSWORD)
+  await page.getByRole('link', { name: 'Quality Orders' }).click()
+  await page.getByRole('tab', { name: 'Submitted' }).click()
+  await page.locator('tr', { hasText: qualityOrderCode }).getByRole('link').first().click()
+  await page.getByRole('radio', { name: 'Approved' }).click()
+  await page.getByRole('button', { name: 'Approve' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Approve' }).click()
+  await expect(page.locator('dt:text-is("Product Designer decision") + dd')).toContainText('APPROVED')
+
+  await logOut(page)
+
+  // --- PMO: decide - the second half. Both APPROVED creates Shipping in
+  // the same transaction (ADR 0020, §13's hard rule). ---
+  await logIn(page, EMAIL, PASSWORD)
+  await page.getByRole('link', { name: 'Quality Orders' }).click()
+  await page.getByRole('tab', { name: 'Submitted' }).click()
+  await page.locator('tr', { hasText: qualityOrderCode }).getByRole('link').first().click()
+  await page.getByRole('radio', { name: 'Approved' }).click()
+  await page.getByRole('button', { name: 'Approve' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Approve' }).click()
+  await expect(page.getByText('(approved, round 1)')).toBeVisible()
+  await page.getByRole('link', { name: /^View SHP-/ }).click()
+  const shippingCode = await waitForHeadingCode(page, 'SHP-')
+  // PMO can see Shipping (layer A only) but has no ownership here - no
+  // carve-in, Shipping has no column of its own (ADR 0020 point 7/4).
+  await expect(page.getByRole('heading', { name: 'Complete shipping' })).toHaveCount(0)
+
+  await logOut(page)
+
+  // --- MERCHANDISER (still the assignee, read through the Quality Order's
+  // own assignedMerchandiserId): completes shipping (step 29) - courier,
+  // tracking, expected delivery date, in one call. "Completed" is a
+  // data-entry fact only (point 7) - Sample Review is Slice D's. ---
+  await logIn(page, MERCHANDISER_EMAIL, MERCHANDISER_PASSWORD)
+  await page.getByRole('link', { name: 'Quality Orders' }).click()
+  await page.getByRole('tab', { name: 'Approved' }).click()
+  await page.locator('tr', { hasText: qualityOrderCode }).getByRole('link').first().click()
+  await page.getByRole('link', { name: /^View SHP-/ }).click()
+  await expect(page.getByRole('heading', { name: shippingCode })).toBeVisible()
+
+  await page.getByLabel('Courier').fill('DHL')
+  await page.getByLabel('Tracking number').fill('TRACK-SMOKE-1')
+  await page.getByLabel('Expected delivery date').fill('2027-03-01')
+  await page.getByRole('button', { name: 'Complete shipping' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Complete shipping' }).click()
+  await expect(page.getByText('(completed)')).toBeVisible()
+  await expect(page.locator('dt:text-is("Courier") + dd')).toContainText('DHL')
+
   await logOut(page)
 
   // --- A second Merchandiser, a Project member but not the assignee: sees
@@ -392,6 +483,22 @@ test('Stage 3->5 happy path: Tech Pack through to a completed Proto Work, with a
   await expect(page.getByLabel('Add an update')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Mark complete' })).toHaveCount(0)
   await expect(page.getByRole('heading', { name: 'Reassign merchandiser' })).toHaveCount(0)
+
+  // --- The same check, one stage further: sees the completed Quality
+  // Order and Shipping read-only too, none of Stage 6's own ownership-
+  // restricted controls either (ADR 0020 point 4). ---
+  await page.getByRole('link', { name: /^View QO-/ }).click()
+  await expect(page.getByRole('heading', { name: qualityOrderCode })).toBeVisible()
+  await expect(page.getByText('(approved, round 1)')).toBeVisible()
+  await expect(page.locator('dt:text-is("QA resource") + dd')).toContainText(qaResourceName)
+  await expect(page.getByRole('heading', { name: 'Reassign merchandiser' })).toHaveCount(0)
+  await expect(page.getByLabel('Add an update')).toHaveCount(0)
+
+  await page.getByRole('link', { name: /^View SHP-/ }).click()
+  await expect(page.getByRole('heading', { name: shippingCode })).toBeVisible()
+  await expect(page.getByText('(completed)')).toBeVisible()
+  await expect(page.locator('dt:text-is("Courier") + dd')).toContainText('DHL')
+  await expect(page.getByRole('heading', { name: 'Complete shipping' })).toHaveCount(0)
 })
 
 test('D1 (ADR 0018): Project cancel/reopen, cancel blocked by an unconfirmed Proto Request, and fresh-record deletes', async ({

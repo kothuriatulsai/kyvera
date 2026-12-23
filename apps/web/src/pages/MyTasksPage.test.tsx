@@ -258,6 +258,8 @@ describe('Slice B tasks link to the real pages (ADR 0015)', () => {
       route('GET', '/me/tasks', { body: [task] }),
       route('GET', '/proto-work/pw1', { body: minimalProtoWork('pw1', 'PW-000001') }),
       route('GET', '/proto-requests/pr1', { body: minimalProtoRequest('pr1', 'PR-000001') }),
+      // ADR 0020: ProtoWorkDetailPage's own "View QO-..." cross-link lookup.
+      route('GET', /^\/quality-orders/, { body: [] }),
     ])
     renderApp('/', { session: pmoSession })
 
@@ -282,6 +284,8 @@ describe('Slice B tasks link to the real pages (ADR 0015)', () => {
       route('GET', '/me/tasks', { body: [task] }),
       route('GET', '/proto-work/pw1', { body: minimalProtoWork('pw1', 'PW-000001') }),
       route('GET', '/proto-requests/pr1', { body: minimalProtoRequest('pr1', 'PR-000001') }),
+      // ADR 0020: ProtoWorkDetailPage's own "View QO-..." cross-link lookup.
+      route('GET', /^\/quality-orders/, { body: [] }),
     ])
     renderApp('/', { session: merchandiserSession })
 
